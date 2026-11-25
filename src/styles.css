@@ -121,8 +121,8 @@ html, body {
 }
 
 .segmented button.active {
-  background: var(--bg-elevated);
-  color: var(--accent);
+  background: var(--accent);
+  color: #ffffff;
 }
 
 .topbar-actions {
@@ -812,7 +812,7 @@ kbd {
   border-radius: 5px;
   border: 1px solid var(--border);
   background: var(--bg-dark);
-  color: var(--accent);
+  color: #ffffff;
   font-weight: 600;
   font-size: 12px;
   cursor: pointer;
