@@ -19,18 +19,19 @@ import type {
   ProjectState,
   ShortcutAction,
   ShortcutMap,
+  SubtitleSegment,
   VideoClip,
 } from "./types";
 
 // --- Audacity 4.0 Inspired Track Palettes ---
 const VIDEO_PALETTE = [
-  "#3b82f6", // Cobalt
+  "#38bdf8", // Sky Blue
   "#8b5cf6", // Violet
   "#06b6d4", // Cyan
   "#ec4899", // Pink
   "#f97316", // Orange
   "#6366f1", // Indigo
-  "#0ea5e9", // Sky
+  "#3b82f6", // Cobalt
   "#a855f7", // Purple
 ];
 
@@ -62,6 +63,8 @@ function getTrackColor(kind: "video" | "audio", index: number): string {
 let state: ProjectState = {
   videoClips: [],
   audioClips: [],
+  subtitles: [],
+  burnSubtitles: true,
   aspectRatio: "9:16",
   customAspectW: 16,
   customAspectH: 10,
@@ -83,6 +86,8 @@ let rafId: number | null = null;
 let lastFrameTs = 0;
 let hasUnsavedChanges = false;
 let loadedBgSrc = "";
+let lastSegments: SubtitleSegment[] = [];
+let coverSnapshot: HTMLCanvasElement | null = null;
 
 const audioPlayers = new Map<string, HTMLAudioElement>();
 const visualPlayers = new Map<string, HTMLVideoElement | HTMLImageElement>();
@@ -92,6 +97,7 @@ const thumbCache = new Map<string, string>();
 const previewStage = document.getElementById("preview-stage") as HTMLDivElement;
 const previewLayers = document.getElementById("preview-layers") as HTMLDivElement;
 const previewBgVideo = document.getElementById("preview-bg-video") as HTMLVideoElement;
+const previewSubOverlay = document.getElementById("preview-subtitle-overlay") as HTMLDivElement;
 const transformBox = document.getElementById("transform-box") as HTMLDivElement;
 const previewEmpty = document.getElementById("preview-empty") as HTMLDivElement;
 const timecodeEl = document.getElementById("timecode") as HTMLSpanElement;
@@ -112,6 +118,10 @@ const playheadEl = document.getElementById("playhead") as HTMLDivElement;
 
 const inspectorBadge = document.getElementById("inspector-badge") as HTMLSpanElement;
 const inspectorBody = document.getElementById("inspector-body") as HTMLDivElement;
+const subtitlesPanel = document.getElementById("subtitles-panel") as HTMLDivElement;
+const subtitlesList = document.getElementById("subtitles-list") as HTMLDivElement;
+const subCountEl = document.getElementById("sub-count") as HTMLSpanElement;
+const chkBurnSubs = document.getElementById("chk-burn-subs") as HTMLInputElement;
 
 const modalShortcuts = document.getElementById("modal-shortcuts") as HTMLDivElement;
 const shortcutsList = document.getElementById("shortcuts-list") as HTMLDivElement;
@@ -121,9 +131,28 @@ const exportFill = document.getElementById("export-progress-fill") as HTMLDivEle
 const btnCloseExport = document.getElementById("btn-close-export") as HTMLButtonElement;
 const modalCloseDraft = document.getElementById("modal-close-draft") as HTMLDivElement;
 
+const modalTranscript = document.getElementById("modal-transcript") as HTMLDivElement;
+const transcriptStatus = document.getElementById("transcript-status") as HTMLParagraphElement;
+const transcriptText = document.getElementById("transcript-text") as HTMLTextAreaElement;
+const transcriptLang = document.getElementById("transcript-lang") as HTMLSelectElement;
+
+const modalBgRemove = document.getElementById("modal-bgremove") as HTMLDivElement;
+const modalCover = document.getElementById("modal-cover") as HTMLDivElement;
+const coverCanvas = document.getElementById("cover-canvas") as HTMLCanvasElement;
+const modalCarousel = document.getElementById("modal-carousel") as HTMLDivElement;
+
 // --- Helpers ---
 function uid(): string {
   return Math.random().toString(36).slice(2, 10);
+}
+
+function switchTab(tabName: "media" | "edit" | "tools"): void {
+  document.querySelectorAll<HTMLButtonElement>("#sidebar-tabs .tab-btn").forEach((b) => {
+    b.classList.toggle("active", b.dataset.tab === tabName);
+  });
+  document.querySelectorAll<HTMLDivElement>(".tab-pane").forEach((p) => {
+    p.classList.toggle("active", p.id === `tab-${tabName}`);
+  });
 }
 
 function pushUndo(): void {
@@ -151,8 +180,9 @@ function redo(): void {
   syncMediaToPlayhead(true);
 }
 
-function clipDur(c: { startTime: number; endTime: number }): number {
-  return Math.max(0.05, c.endTime - c.startTime);
+function clipDur(c: { startTime: number; endTime: number; speed?: number }): number {
+  const spd = c.speed ?? 1;
+  return Math.max(0.05, (c.endTime - c.startTime) / spd);
 }
 
 function getTotalVideoDuration(): number {
@@ -205,6 +235,14 @@ function getTargetTransformClip(active: { clip: VideoClip }[]): VideoClip | unde
   return active[active.length - 1].clip;
 }
 
+function getSelectedOrPrimaryVideoClip(): VideoClip | undefined {
+  if (selectedClip?.type === "video") {
+    const found = state.videoClips.find((c) => c.id === selectedClip?.id);
+    if (found) return found;
+  }
+  return state.videoClips[0];
+}
+
 function findActiveAudioClipsAtTime(t: number): { clip: AudioClip; localOffset: number }[] {
   const result: { clip: AudioClip; localOffset: number }[] = [];
   for (const clip of state.audioClips) {
@@ -249,7 +287,7 @@ function generateVideoThumbnail(path: string, src: string, duration: number): vo
           renderTimeline();
         }
       } catch {
-        // ignore tainted canvas if any
+        // ignore
       } finally {
         v.removeAttribute("src");
         v.load();
@@ -271,7 +309,7 @@ async function saveDraft(): Promise<boolean> {
   });
   if (!path) return false;
 
-  const payload = JSON.stringify({ version: "0.3.0", state }, null, 2);
+  const payload = JSON.stringify({ version: "0.4.0", state }, null, 2);
   await invoke("save_project_file", { path, content: payload });
   hasUnsavedChanges = false;
   return true;
@@ -304,8 +342,13 @@ async function loadDraft(path: string): Promise<void> {
         ...c,
         src,
         mediaType,
+        speed: c.speed ?? 1.0,
         flipH: Boolean(c.flipH),
         flipV: Boolean(c.flipV),
+        bgRemoveEnabled: Boolean(c.bgRemoveEnabled),
+        bgRemoveColor: c.bgRemoveColor ?? "#00ff00",
+        bgRemoveSimilarity: c.bgRemoveSimilarity ?? 0.18,
+        bgRemoveBlend: c.bgRemoveBlend ?? 0.05,
         thumbUrl: mediaType === "image" ? src : thumbCache.get(c.path) ?? c.thumbUrl,
       };
     });
@@ -316,6 +359,8 @@ async function loadDraft(path: string): Promise<void> {
 
     state = {
       ...loaded,
+      subtitles: loaded.subtitles ?? [],
+      burnSubtitles: loaded.burnSubtitles ?? true,
       customAspectW: loaded.customAspectW || 16,
       customAspectH: loaded.customAspectH || 10,
     };
@@ -338,6 +383,7 @@ async function loadDraft(path: string): Promise<void> {
     });
     masterVolInput.value = String(state.videoVolume ?? 1);
     btnMuteMaster.textContent = state.videoMuted ? "🔇" : "🔊";
+    chkBurnSubs.checked = state.burnSubtitles;
 
     renderAll();
     syncMediaToPlayhead(true);
@@ -391,6 +437,7 @@ async function importFiles(paths: string[]): Promise<void> {
           endTime: 5,
           timelineStart: playheadTime,
           trackIndex: nextVideoTrackIndex(),
+          speed: 1.0,
           volume: 1.0,
           muted: true,
           hasAudio: false,
@@ -399,6 +446,10 @@ async function importFiles(paths: string[]): Promise<void> {
           zoom: 0.7,
           flipH: false,
           flipV: false,
+          bgRemoveEnabled: false,
+          bgRemoveColor: "#00ff00",
+          bgRemoveSimilarity: 0.18,
+          bgRemoveBlend: 0.05,
           thumbUrl: src,
         };
         state.videoClips.push(clip);
@@ -420,6 +471,7 @@ async function importFiles(paths: string[]): Promise<void> {
           endTime: dur,
           timelineStart: state.videoClips.length === 0 ? 0 : getTotalVideoDuration(),
           trackIndex: nextVideoTrackIndex(),
+          speed: 1.0,
           volume: 1.0,
           muted: false,
           hasAudio: meta.has_audio,
@@ -428,6 +480,10 @@ async function importFiles(paths: string[]): Promise<void> {
           zoom: 1.0,
           flipH: false,
           flipV: false,
+          bgRemoveEnabled: false,
+          bgRemoveColor: "#00ff00",
+          bgRemoveSimilarity: 0.18,
+          bgRemoveBlend: 0.05,
           thumbUrl: thumbCache.get(p),
         };
         state.videoClips.push(clip);
@@ -533,9 +589,9 @@ function splitAtPlayhead(): void {
 
   if (targetIdx < 0) return;
   const clip = state.videoClips[targetIdx];
-  const localOffset = playheadTime - clip.timelineStart;
-  const dur = clipDur(clip);
-  if (localOffset <= 0.1 || localOffset >= dur - 0.1) return;
+  const localOffset = (playheadTime - clip.timelineStart) * clip.speed;
+  const srcDur = clip.endTime - clip.startTime;
+  if (localOffset <= 0.1 || localOffset >= srcDur - 0.1) return;
 
   pushUndo();
   const splitSourceTime = clip.startTime + localOffset;
@@ -558,8 +614,9 @@ function trimStartAtPlayhead(): void {
     const idx = state.videoClips.findIndex((c) => c.id === selectedClip?.id);
     if (idx < 0) return;
     const clip = state.videoClips[idx];
-    const localOffset = playheadTime - clip.timelineStart;
-    if (localOffset <= 0.05 || localOffset >= clipDur(clip) - 0.1) return;
+    const localOffset = (playheadTime - clip.timelineStart) * clip.speed;
+    const srcDur = clip.endTime - clip.startTime;
+    if (localOffset <= 0.05 || localOffset >= srcDur - 0.1) return;
     pushUndo();
     state.videoClips[idx] = {
       ...clip,
@@ -589,8 +646,9 @@ function trimEndAtPlayhead(): void {
     const idx = state.videoClips.findIndex((c) => c.id === selectedClip?.id);
     if (idx < 0) return;
     const clip = state.videoClips[idx];
-    const localOffset = playheadTime - clip.timelineStart;
-    if (localOffset <= 0.1 || localOffset >= clipDur(clip) - 0.05) return;
+    const localOffset = (playheadTime - clip.timelineStart) * clip.speed;
+    const srcDur = clip.endTime - clip.startTime;
+    if (localOffset <= 0.1 || localOffset >= srcDur - 0.05) return;
     pushUndo();
     state.videoClips[idx] = { ...clip, endTime: clip.startTime + localOffset };
   } else {
@@ -711,6 +769,20 @@ function updateTransformBox(clip: VideoClip | undefined): void {
   transformBox.style.top = `${centerY - boxH / 2}px`;
 }
 
+function updateSubtitleOverlay(): void {
+  if (state.subtitles.length === 0) {
+    previewSubOverlay.classList.add("hidden");
+    return;
+  }
+  const active = state.subtitles.find((s) => playheadTime >= s.start && playheadTime <= s.end);
+  if (active && active.text.trim()) {
+    previewSubOverlay.textContent = active.text;
+    previewSubOverlay.classList.remove("hidden");
+  } else {
+    previewSubOverlay.classList.add("hidden");
+  }
+}
+
 function updatePreviewStageStyle(): void {
   previewStage.className = "preview-stage";
   if (state.aspectRatio === "custom") {
@@ -750,6 +822,7 @@ function updatePreviewStageStyle(): void {
   }
 
   updateTransformBox(getTargetTransformClip(active));
+  updateSubtitleOverlay();
 }
 
 function syncAudioPlayers(forceSeek: boolean): void {
@@ -818,22 +891,24 @@ function syncMediaToPlayhead(forceSeek = false): void {
     applyLayerStyle(el, clip);
 
     if (el instanceof HTMLVideoElement) {
-      const targetSrcTime = clip.startTime + localOffset;
+      const targetSrcTime = clip.startTime + localOffset * clip.speed;
       const effVol =
         state.videoMuted || clip.muted
           ? 0
           : Math.min(1, clip.volume * state.videoVolume);
       el.volume = effVol;
+      el.playbackRate = clip.speed;
 
       if (el.readyState >= 1) {
         const drift = Math.abs(el.currentTime - targetSrcTime);
-        const needSeek = forceSeek ? drift > 0.05 : drift > 0.85;
+        const needSeek = forceSeek ? drift > 0.05 : drift > 0.85 * clip.speed;
         if (needSeek && !el.seeking) {
           el.currentTime = targetSrcTime;
         }
       } else {
         const seekOnce = () => {
           el.currentTime = targetSrcTime;
+          el.playbackRate = clip.speed;
           if (isPlaying && el.paused) el.play().catch(() => {});
         };
         el.addEventListener("loadedmetadata", seekOnce, { once: true });
@@ -847,14 +922,14 @@ function syncMediaToPlayhead(forceSeek = false): void {
     }
   }
 
-  // Sync blur bg video if active
   const bgItem = active.find((a) => a.clip.mediaType === "video");
   if (state.fitMode === "blur" && bgItem) {
-    const targetBg = bgItem.clip.startTime + bgItem.localOffset;
+    const targetBg = bgItem.clip.startTime + bgItem.localOffset * bgItem.clip.speed;
     if (loadedBgSrc !== bgItem.clip.src) {
       loadedBgSrc = bgItem.clip.src;
       previewBgVideo.src = bgItem.clip.src;
     }
+    previewBgVideo.playbackRate = bgItem.clip.speed;
     if (previewBgVideo.readyState >= 1 && !previewBgVideo.seeking) {
       const drift = Math.abs(previewBgVideo.currentTime - targetBg);
       if ((forceSeek && drift > 0.05) || drift > 0.85) {
@@ -942,7 +1017,7 @@ function clampNonOverlappingStart(
   clipId: string,
   trackIndex: number,
   dur: number,
-  peers: { id: string; trackIndex: number; timelineStart: number; startTime: number; endTime: number }[]
+  peers: { id: string; trackIndex: number; timelineStart: number; startTime: number; endTime: number; speed?: number }[]
 ): number {
   let start = Math.max(0, proposed);
   const others = peers
@@ -1066,10 +1141,9 @@ function renderTimeline(): void {
   timelineHeaders.innerHTML = '<div class="ruler-corner">Tempo</div>';
   tracksLanes.innerHTML = "";
 
-  // Render Video/Image Tracks
   for (const tIdx of videoTrackIndices) {
     const trackColor = getTrackColor("video", tIdx);
-    const trackBg = hexToRgba(trackColor, 0.32);
+    const trackBg = hexToRgba(trackColor, 0.28);
 
     const header = document.createElement("div");
     header.className = "track-header";
@@ -1096,17 +1170,19 @@ function renderTimeline(): void {
       const thumbHtml = clip.thumbUrl
         ? `<img class="clip-thumb" src="${clip.thumbUrl}" alt="" />`
         : "";
+      const spdTag = clip.speed !== 1 ? ` • ${clip.speed}x` : "";
       el.innerHTML = `
         <div class="clip-accent-bar"></div>
         ${thumbHtml}
         <div class="clip-info">
           <span class="clip-title">${clip.mediaType === "image" ? "🖼 " : ""}${clip.name}</span>
-          <span class="clip-meta">${dur.toFixed(1)}s${clip.muted && clip.mediaType === "video" ? " 🔇" : ""}${clip.flipH || clip.flipV ? " ⇄" : ""}</span>
+          <span class="clip-meta">${dur.toFixed(1)}s${spdTag}${clip.bgRemoveEnabled ? " 🪄" : ""}${clip.flipH || clip.flipV ? " ⇄" : ""}</span>
         </div>
       `;
 
       attachClipDrag(el, "video", clip, () => {
         selectedClip = { type: "video", id: clip.id };
+        switchTab("edit");
         renderTimeline();
         renderInspector();
         updatePreviewStageStyle();
@@ -1117,10 +1193,9 @@ function renderTimeline(): void {
     tracksLanes.appendChild(lane);
   }
 
-  // Render Audio Tracks
   for (const tIdx of audioTrackIndices) {
     const trackColor = getTrackColor("audio", tIdx);
-    const trackBg = hexToRgba(trackColor, 0.32);
+    const trackBg = hexToRgba(trackColor, 0.28);
 
     const header = document.createElement("div");
     header.className = "track-header";
@@ -1151,6 +1226,7 @@ function renderTimeline(): void {
       `;
       attachClipDrag(el, "audio", aclip, () => {
         selectedClip = { type: "audio", id: aclip.id };
+        switchTab("edit");
         renderTimeline();
         renderInspector();
       });
@@ -1163,11 +1239,38 @@ function renderTimeline(): void {
   playheadEl.style.left = `${playheadTime * pxPerSec}px`;
 }
 
+function renderSubtitlesPanel(): void {
+  if (state.subtitles.length === 0) {
+    subtitlesPanel.classList.add("hidden");
+    return;
+  }
+  subtitlesPanel.classList.remove("hidden");
+  subCountEl.textContent = String(state.subtitles.length);
+  subtitlesList.innerHTML = "";
+
+  for (const seg of state.subtitles) {
+    const row = document.createElement("div");
+    row.className = "sub-row";
+    row.innerHTML = `
+      <small>${formatTime(seg.start)} → ${formatTime(seg.end)}</small>
+      <input type="text" value="${seg.text.replace(/"/g, "&quot;")}" />
+    `;
+    const inp = row.querySelector("input") as HTMLInputElement;
+    inp.oninput = () => {
+      seg.text = inp.value;
+      hasUnsavedChanges = true;
+      updateSubtitleOverlay();
+    };
+    row.onclick = () => seekTo(seg.start);
+    subtitlesList.appendChild(row);
+  }
+}
+
 function renderInspector(): void {
   if (!selectedClip) {
     inspectorBadge.textContent = "Nada selecionado";
     inspectorBody.innerHTML =
-      '<p class="empty-msg">Selecione um clipe na timeline para ajustar volume, espelhamento, corte ou enquadramento.</p>';
+      '<p class="empty-msg">Clique em um vídeo, imagem ou áudio na timeline para ajustar velocidade, volume, espelhamento ou posição.</p>';
     return;
   }
 
@@ -1176,9 +1279,19 @@ function renderInspector(): void {
     if (!clip) return;
     inspectorBadge.textContent = `${clip.mediaType === "image" ? "Imagem" : "Vídeo"} • Camada ${clip.trackIndex + 1}`;
 
-    const audioControls =
+    const mediaSpecificControls =
       clip.mediaType === "video"
         ? `
+      <div class="field">
+        <div class="field-row"><label>Velocidade</label><span id="ins-spd-val">${clip.speed.toFixed(2)}x</span></div>
+        <div class="speed-pills">
+          <button class="speed-pill ${clip.speed === 0.5 ? "active" : ""}" data-spd="0.5">0.5x</button>
+          <button class="speed-pill ${clip.speed === 1 ? "active" : ""}" data-spd="1">1x</button>
+          <button class="speed-pill ${clip.speed === 1.5 ? "active" : ""}" data-spd="1.5">1.5x</button>
+          <button class="speed-pill ${clip.speed === 2 ? "active" : ""}" data-spd="2">2x</button>
+        </div>
+        <input id="ins-speed" type="range" min="0.25" max="4" step="0.05" value="${clip.speed}" />
+      </div>
       <div class="field">
         <div class="field-row">
           <label>Volume do Clipe</label>
@@ -1202,7 +1315,7 @@ function renderInspector(): void {
       <div class="field">
         <div class="field-row"><strong>${clip.name}</strong><span>${clipDur(clip).toFixed(1)}s</span></div>
       </div>
-      ${audioControls}
+      ${mediaSpecificControls}
       <div class="field">
         <div class="field-row"><label>Tamanho / Zoom</label><span>${clip.zoom.toFixed(2)}x</span></div>
         <input id="ins-zoom" type="range" min="0.2" max="3" step="0.05" value="${clip.zoom}" />
@@ -1219,10 +1332,25 @@ function renderInspector(): void {
         <button id="ins-fliph" class="btn btn-secondary btn-toggle ${clip.flipH ? "active" : ""}">⇄ Espelhar H</button>
         <button id="ins-flipv" class="btn btn-secondary btn-toggle ${clip.flipV ? "active" : ""}">⇅ Espelhar V</button>
       </div>
-      <p class="hint">Arraste o clipe na timeline para mover no tempo ou para cima/baixo para criar camadas.</p>
     `;
 
     if (clip.mediaType === "video") {
+      document.querySelectorAll<HTMLButtonElement>(".speed-pill").forEach((btn) => {
+        btn.onclick = () => {
+          pushUndo();
+          clip.speed = parseFloat(btn.dataset.spd || "1");
+          renderInspector();
+          renderTimeline();
+          syncMediaToPlayhead(false);
+        };
+      });
+      (document.getElementById("ins-speed") as HTMLInputElement).oninput = (e) => {
+        clip.speed = parseFloat((e.target as HTMLInputElement).value);
+        document.getElementById("ins-spd-val")!.textContent = `${clip.speed.toFixed(2)}x`;
+        hasUnsavedChanges = true;
+        renderTimeline();
+        syncMediaToPlayhead(false);
+      };
       (document.getElementById("ins-vol") as HTMLInputElement).oninput = (e) => {
         clip.volume = parseFloat((e.target as HTMLInputElement).value);
         hasUnsavedChanges = true;
@@ -1339,8 +1467,263 @@ function renderShortcutsModal(): void {
 function renderAll(): void {
   renderTimeline();
   renderInspector();
+  renderSubtitlesPanel();
   renderShortcutBadges();
   updatePreviewStageStyle();
+}
+
+// --- Creative & AI Tools ---
+async function runTranscription(autoApplyCaptions: boolean): Promise<void> {
+  const clip = getSelectedOrPrimaryVideoClip();
+  if (!clip || clip.mediaType !== "video") {
+    alert("Adicione ou selecione um vídeo com áudio primeiro.");
+    return;
+  }
+
+  modalTranscript.classList.remove("hidden");
+  transcriptStatus.textContent = "Transcrevendo áudio com Whisper (pode levar alguns segundos na 1ª vez)...";
+  transcriptText.value = "";
+
+  try {
+    const lang = transcriptLang.value || "pt";
+    const segments = await invoke<SubtitleSegment[]>("transcribe_media", {
+      path: clip.path,
+      language: lang,
+    });
+    lastSegments = segments.map((s) => ({
+      ...s,
+      start: Math.max(0, (s.start - clip.startTime) / clip.speed + clip.timelineStart),
+      end: Math.max(0.1, (s.end - clip.startTime) / clip.speed + clip.timelineStart),
+    }));
+
+    if (lastSegments.length === 0) {
+      transcriptStatus.textContent = "Nenhuma fala detectada neste vídeo.";
+      return;
+    }
+
+    transcriptText.value = lastSegments
+      .map((s) => `[${formatTime(s.start)}] ${s.text}`)
+      .join("\n");
+    transcriptStatus.textContent = `Transcrição concluída (${lastSegments.length} trechos)!`;
+
+    if (autoApplyCaptions) {
+      pushUndo();
+      state.subtitles = lastSegments;
+      renderSubtitlesPanel();
+      updateSubtitleOverlay();
+    }
+  } catch (err) {
+    transcriptStatus.textContent = `Erro: ${String(err)}`;
+  }
+}
+
+function openBgRemoveModal(): void {
+  const clip = getSelectedOrPrimaryVideoClip();
+  const info = document.getElementById("bgremove-target-info") as HTMLParagraphElement;
+  const btnCutout = document.getElementById("btn-smart-cutout") as HTMLButtonElement;
+  if (!clip) {
+    alert("Adicione ou selecione um vídeo ou imagem na timeline primeiro.");
+    return;
+  }
+  info.textContent = `Editando: ${clip.name}`;
+  (document.getElementById("bg-enable") as HTMLInputElement).checked = clip.bgRemoveEnabled;
+  (document.getElementById("bg-color") as HTMLInputElement).value = clip.bgRemoveColor;
+  (document.getElementById("bg-sim") as HTMLInputElement).value = String(clip.bgRemoveSimilarity);
+  (document.getElementById("bg-sim-val") as HTMLSpanElement).textContent = `${Math.round(clip.bgRemoveSimilarity * 100)}%`;
+  (document.getElementById("bg-blend") as HTMLInputElement).value = String(clip.bgRemoveBlend);
+  (document.getElementById("bg-blend-val") as HTMLSpanElement).textContent = `${Math.round(clip.bgRemoveBlend * 100)}%`;
+
+  btnCutout.classList.toggle("hidden", clip.mediaType !== "image");
+  modalBgRemove.classList.remove("hidden");
+}
+
+async function runSmartImageCutout(): Promise<void> {
+  const clip = getSelectedOrPrimaryVideoClip();
+  if (!clip || clip.mediaType !== "image") return;
+  const el = visualPlayers.get(clip.id);
+  if (!(el instanceof HTMLImageElement) || !el.naturalWidth) return;
+
+  const canvas = document.createElement("canvas");
+  canvas.width = el.naturalWidth;
+  canvas.height = el.naturalHeight;
+  const ctx = canvas.getContext("2d");
+  if (!ctx) return;
+
+  ctx.drawImage(el, 0, 0);
+  const imgData = ctx.getImageData(0, 0, canvas.width, canvas.height);
+  const d = imgData.data;
+
+  // Sample 4 corners to detect solid/gradient background color
+  const corners = [
+    0,
+    (canvas.width - 1) * 4,
+    (canvas.height - 1) * canvas.width * 4,
+    ((canvas.height - 1) * canvas.width + canvas.width - 1) * 4,
+  ];
+  let br = 0, bg = 0, bb = 0;
+  for (const idx of corners) {
+    br += d[idx];
+    bg += d[idx + 1];
+    bb += d[idx + 2];
+  }
+  br /= 4; bg /= 4; bb /= 4;
+
+  const sim = parseFloat((document.getElementById("bg-sim") as HTMLInputElement).value) * 440;
+  for (let i = 0; i < d.length; i += 4) {
+    const dist = Math.hypot(d[i] - br, d[i + 1] - bg, d[i + 2] - bb);
+    if (dist < sim) {
+      d[i + 3] = 0;
+    } else if (dist < sim * 1.25) {
+      d[i + 3] = Math.round(((dist - sim) / (sim * 0.25)) * 255);
+    }
+  }
+  ctx.putImageData(imgData, 0, 0);
+
+  const outPath = await save({
+    defaultPath: `${clip.name.replace(/\.[^.]+$/, "")}-sem-fundo.png`,
+    filters: [{ name: "PNG Transparente", extensions: ["png"] }],
+  });
+  if (!outPath) return;
+
+  const dataUrl = canvas.toDataURL("image/png");
+  await invoke("save_base64_file", { path: outPath, base64Data: dataUrl });
+
+  pushUndo();
+  clip.path = outPath;
+  clip.src = convertFileSrc(outPath);
+  clip.thumbUrl = clip.src;
+  el.src = clip.src;
+  modalBgRemove.classList.add("hidden");
+  renderAll();
+}
+
+function captureCurrentPreviewSnapshot(): HTMLCanvasElement {
+  const c = document.createElement("canvas");
+  c.width = 540;
+  c.height = 960;
+  if (state.aspectRatio === "16:9") {
+    c.width = 960;
+    c.height = 540;
+  } else if (state.aspectRatio === "1:1") {
+    c.width = 720;
+    c.height = 720;
+  } else if (state.aspectRatio === "4:5") {
+    c.width = 720;
+    c.height = 900;
+  }
+  const ctx = c.getContext("2d")!;
+  ctx.fillStyle = "#05070b";
+  ctx.fillRect(0, 0, c.width, c.height);
+
+  const active = findActiveVideoClipsAtTime(playheadTime);
+  for (const { clip } of active) {
+    const el = visualPlayers.get(clip.id);
+    if (!el) continue;
+    const nw = el instanceof HTMLVideoElement ? el.videoWidth : el.naturalWidth;
+    const nh = el instanceof HTMLVideoElement ? el.videoHeight : el.naturalHeight;
+    if (!nw || !nh) continue;
+    const scale = state.fitMode === "crop"
+      ? Math.max(c.width / nw, c.height / nh) * Math.max(1, clip.zoom)
+      : Math.min(c.width / nw, c.height / nh) * clip.zoom;
+    const dw = nw * scale;
+    const dh = nh * scale;
+    const dx = (c.width - dw) / 2 + clip.cropX * (c.width / 2);
+    const dy = (c.height - dh) / 2 + clip.cropY * (c.height / 2);
+    ctx.drawImage(el, dx, dy, dw, dh);
+  }
+  return c;
+}
+
+function drawCoverCanvas(): void {
+  if (!coverSnapshot) coverSnapshot = captureCurrentPreviewSnapshot();
+  coverCanvas.width = coverSnapshot.width;
+  coverCanvas.height = coverSnapshot.height;
+  coverCanvas.style.height = "380px";
+  coverCanvas.style.width = `${Math.round(380 * (coverSnapshot.width / coverSnapshot.height))}px`;
+
+  const ctx = coverCanvas.getContext("2d")!;
+  ctx.drawImage(coverSnapshot, 0, 0);
+
+  const title = (document.getElementById("cover-title") as HTMLInputElement).value.trim();
+  const subtitle = (document.getElementById("cover-subtitle") as HTMLInputElement).value.trim();
+  const color = (document.getElementById("cover-color") as HTMLInputElement).value;
+  const accent = (document.getElementById("cover-accent") as HTMLInputElement).value;
+  const size = parseInt((document.getElementById("cover-size") as HTMLInputElement).value, 10);
+  const yPct = parseInt((document.getElementById("cover-y") as HTMLInputElement).value, 10) / 100;
+
+  const y = coverCanvas.height * yPct;
+  ctx.textAlign = "center";
+  ctx.textBaseline = "middle";
+
+  if (title) {
+    ctx.font = `900 ${size}px "Segoe UI", sans-serif`;
+    const metrics = ctx.measureText(title);
+    const padX = 28;
+    const boxW = Math.min(coverCanvas.width - 40, metrics.width + padX * 2);
+    const boxH = size + 26;
+    ctx.fillStyle = accent;
+    ctx.fillRect((coverCanvas.width - boxW) / 2, y - boxH / 2, boxW, boxH);
+
+    ctx.fillStyle = color;
+    ctx.shadowColor = "rgba(0,0,0,0.6)";
+    ctx.shadowBlur = 8;
+    ctx.fillText(title, coverCanvas.width / 2, y, coverCanvas.width - 60);
+    ctx.shadowBlur = 0;
+  }
+
+  if (subtitle) {
+    const subSize = Math.max(20, Math.round(size * 0.55));
+    ctx.font = `700 ${subSize}px "Segoe UI", sans-serif`;
+    ctx.fillStyle = "#ffffff";
+    ctx.strokeStyle = "#000000";
+    ctx.lineWidth = 6;
+    ctx.strokeText(subtitle, coverCanvas.width / 2, y + size * 0.95);
+    ctx.fillText(subtitle, coverCanvas.width / 2, y + size * 0.95);
+  }
+}
+
+async function openCoverModal(): Promise<void> {
+  coverSnapshot = captureCurrentPreviewSnapshot();
+  drawCoverCanvas();
+  modalCover.classList.remove("hidden");
+}
+
+async function runCarouselExport(): Promise<void> {
+  const clip = getSelectedOrPrimaryVideoClip();
+  if (!clip || clip.mediaType !== "video") {
+    alert("Adicione ou selecione um vídeo primeiro.");
+    return;
+  }
+  const dir = await open({ directory: true, title: "Escolha a pasta para salvar os slides" });
+  if (!dir || Array.isArray(dir)) return;
+
+  const count = parseInt((document.getElementById("carousel-count") as HTMLSelectElement).value || "5", 10);
+  const resVal = (document.getElementById("export-resolution") as HTMLSelectElement).value || "1080p";
+  const statusEl = document.getElementById("carousel-status") as HTMLParagraphElement;
+  const previewEl = document.getElementById("carousel-preview") as HTMLDivElement;
+
+  statusEl.textContent = "Extraindo slides com FFmpeg...";
+  previewEl.innerHTML = "";
+
+  try {
+    const files = await invoke<string[]>("export_carousel", {
+      path: clip.path,
+      count,
+      aspectRatio: state.aspectRatio,
+      customW: state.customAspectW,
+      customH: state.customAspectH,
+      resolution: resVal,
+      outputDir: dir,
+    });
+    statusEl.textContent = `${files.length} slides salvos em: ${dir}`;
+    for (const f of files) {
+      const img = document.createElement("img");
+      img.src = convertFileSrc(f);
+      previewEl.appendChild(img);
+    }
+  } catch (err) {
+    statusEl.textContent = `Erro: ${String(err)}`;
+  }
 }
 
 // --- Export ---
@@ -1374,6 +1757,7 @@ async function exportVideo(): Promise<void> {
           end_time: c.endTime,
           timeline_start: c.timelineStart,
           track_index: c.trackIndex,
+          speed: c.speed,
           volume: c.volume,
           muted: c.muted,
           has_audio: c.hasAudio,
@@ -1382,6 +1766,10 @@ async function exportVideo(): Promise<void> {
           zoom: c.zoom,
           flip_h: c.flipH,
           flip_v: c.flipV,
+          bg_remove_enabled: c.bgRemoveEnabled,
+          bg_remove_color: c.bgRemoveColor,
+          bg_remove_similarity: c.bgRemoveSimilarity,
+          bg_remove_blend: c.bgRemoveBlend,
         })),
         audio_clips: state.audioClips.map((a) => ({
           path: a.path,
@@ -1391,6 +1779,8 @@ async function exportVideo(): Promise<void> {
           volume: a.volume,
           muted: a.muted,
         })),
+        subtitles: state.subtitles,
+        burn_subtitles: state.burnSubtitles,
         aspect_ratio: state.aspectRatio,
         custom_aspect_w: state.customAspectW,
         custom_aspect_h: state.customAspectH,
@@ -1414,6 +1804,11 @@ async function exportVideo(): Promise<void> {
 
 // --- Event Wiring ---
 function initEvents(): void {
+  // Sidebar Tabs
+  document.querySelectorAll<HTMLButtonElement>("#sidebar-tabs .tab-btn").forEach((btn) => {
+    btn.onclick = () => switchTab(btn.dataset.tab as "media" | "edit" | "tools");
+  });
+
   document.getElementById("btn-open-draft")!.onclick = () => void openDraftDialog();
   document.getElementById("btn-save-draft")!.onclick = () => void saveDraft();
   document.getElementById("btn-add-video")!.onclick = openVideoDialog;
@@ -1427,6 +1822,105 @@ function initEvents(): void {
   document.getElementById("btn-redo")!.onclick = redo;
   document.getElementById("btn-export")!.onclick = exportVideo;
 
+  // Tools Tab
+  document.getElementById("tool-captions")!.onclick = () => void runTranscription(true);
+  document.getElementById("tool-transcribe")!.onclick = () => {
+    transcriptStatus.textContent = "Selecione o idioma e clique em Iniciar Transcrição.";
+    modalTranscript.classList.remove("hidden");
+  };
+  document.getElementById("tool-bgremove")!.onclick = openBgRemoveModal;
+  document.getElementById("tool-cover")!.onclick = () => void openCoverModal();
+  document.getElementById("tool-carousel")!.onclick = () => {
+    (document.getElementById("carousel-status") as HTMLParagraphElement).textContent = "";
+    (document.getElementById("carousel-preview") as HTMLDivElement).innerHTML = "";
+    modalCarousel.classList.remove("hidden");
+  };
+
+  chkBurnSubs.onchange = () => {
+    state.burnSubtitles = chkBurnSubs.checked;
+    hasUnsavedChanges = true;
+  };
+
+  // Transcript Modal
+  document.getElementById("btn-close-transcript")!.onclick = () => modalTranscript.classList.add("hidden");
+  document.getElementById("btn-run-transcribe")!.onclick = () => void runTranscription(false);
+  document.getElementById("btn-copy-transcript")!.onclick = () => {
+    void navigator.clipboard.writeText(transcriptText.value);
+    transcriptStatus.textContent = "Texto copiado para a área de transferência!";
+  };
+  document.getElementById("btn-save-transcript")!.onclick = async () => {
+    const p = await save({ defaultPath: "transcricao.txt", filters: [{ name: "Texto", extensions: ["txt"] }] });
+    if (p) await invoke("save_project_file", { path: p, content: transcriptText.value });
+  };
+  document.getElementById("btn-apply-captions")!.onclick = () => {
+    if (lastSegments.length === 0) return;
+    pushUndo();
+    state.subtitles = lastSegments;
+    renderSubtitlesPanel();
+    updateSubtitleOverlay();
+    modalTranscript.classList.add("hidden");
+  };
+
+  // Background Remover Modal
+  document.getElementById("btn-close-bgremove")!.onclick = () => modalBgRemove.classList.add("hidden");
+  document.querySelectorAll<HTMLButtonElement>(".color-dot").forEach((dot) => {
+    dot.onclick = () => {
+      (document.getElementById("bg-color") as HTMLInputElement).value = dot.dataset.color || "#00ff00";
+    };
+  });
+  (document.getElementById("bg-sim") as HTMLInputElement).oninput = (e) => {
+    const v = parseFloat((e.target as HTMLInputElement).value);
+    document.getElementById("bg-sim-val")!.textContent = `${Math.round(v * 100)}%`;
+  };
+  (document.getElementById("bg-blend") as HTMLInputElement).oninput = (e) => {
+    const v = parseFloat((e.target as HTMLInputElement).value);
+    document.getElementById("bg-blend-val")!.textContent = `${Math.round(v * 100)}%`;
+  };
+  document.getElementById("btn-smart-cutout")!.onclick = () => void runSmartImageCutout();
+  document.getElementById("btn-done-bgremove")!.onclick = () => {
+    const clip = getSelectedOrPrimaryVideoClip();
+    if (clip) {
+      pushUndo();
+      clip.bgRemoveEnabled = (document.getElementById("bg-enable") as HTMLInputElement).checked;
+      clip.bgRemoveColor = (document.getElementById("bg-color") as HTMLInputElement).value;
+      clip.bgRemoveSimilarity = parseFloat((document.getElementById("bg-sim") as HTMLInputElement).value);
+      clip.bgRemoveBlend = parseFloat((document.getElementById("bg-blend") as HTMLInputElement).value);
+      renderTimeline();
+    }
+    modalBgRemove.classList.add("hidden");
+  };
+
+  // Cover Creator Modal
+  document.getElementById("btn-close-cover")!.onclick = () => modalCover.classList.add("hidden");
+  ["cover-title", "cover-subtitle", "cover-color", "cover-accent", "cover-size", "cover-y"].forEach((id) => {
+    document.getElementById(id)!.oninput = () => {
+      document.getElementById("cover-size-val")!.textContent = `${(document.getElementById("cover-size") as HTMLInputElement).value}px`;
+      document.getElementById("cover-y-val")!.textContent = `${(document.getElementById("cover-y") as HTMLInputElement).value}%`;
+      drawCoverCanvas();
+    };
+  });
+  document.getElementById("btn-cover-refresh")!.onclick = () => {
+    coverSnapshot = captureCurrentPreviewSnapshot();
+    drawCoverCanvas();
+  };
+  document.getElementById("btn-cover-save")!.onclick = async () => {
+    const p = await save({ defaultPath: "capa-toktuja.png", filters: [{ name: "PNG", extensions: ["png"] }] });
+    if (!p) return;
+    await invoke("save_base64_file", { path: p, base64Data: coverCanvas.toDataURL("image/png") });
+  };
+  document.getElementById("btn-cover-insert")!.onclick = async () => {
+    const p = await save({ defaultPath: "capa-toktuja.png", filters: [{ name: "PNG", extensions: ["png"] }] });
+    if (!p) return;
+    await invoke("save_base64_file", { path: p, base64Data: coverCanvas.toDataURL("image/png") });
+    await importFiles([p]);
+    modalCover.classList.add("hidden");
+  };
+
+  // Carousel Modal
+  document.getElementById("btn-close-carousel")!.onclick = () => modalCarousel.classList.add("hidden");
+  document.getElementById("btn-run-carousel")!.onclick = () => void runCarouselExport();
+
+  // Transport
   btnPlay.onclick = togglePlay;
   document.getElementById("btn-step-back")!.onclick = () => seekTo(playheadTime - 0.5);
   document.getElementById("btn-step-forward")!.onclick = () => seekTo(playheadTime + 0.5);
@@ -1540,7 +2034,7 @@ function initEvents(): void {
     }
 
     const activeTag = document.activeElement?.tagName;
-    if (activeTag === "INPUT" && (document.activeElement as HTMLInputElement).type !== "range") {
+    if ((activeTag === "INPUT" && (document.activeElement as HTMLInputElement).type !== "range") || activeTag === "TEXTAREA") {
       return;
     }
 
@@ -1608,7 +2102,7 @@ function initEvents(): void {
     }
   };
 
-  // Direct mouse transform on preview (drag to move, corner handles to resize, wheel to zoom)
+  // Direct mouse transform on preview
   transformBox.addEventListener("mousedown", (e) => {
     const active = findActiveVideoClipsAtTime(playheadTime);
     const clip = getTargetTransformClip(active);
@@ -1682,7 +2176,6 @@ function initEvents(): void {
 
   window.addEventListener("resize", () => updatePreviewStageStyle());
 
-  // Export progress event
   listen<{ percent: number; status: string }>("export-progress", (event) => {
     exportFill.style.width = `${event.payload.percent}%`;
     exportStatus.textContent = event.payload.status;

@@ -11,15 +11,15 @@
       <!-- Top Bar -->
       <header class="topbar">
         <div class="brand">
-          <span class="brand-dot"></span>
+          <img src="/src-tauri/icons/32x32.png" class="brand-icon" alt="Toktuja" />
           <span class="brand-name">Toktuja</span>
         </div>
 
         <div class="topbar-center">
           <div class="control-group">
-            <label>Proporção</label>
+            <label>Formato</label>
             <div class="segmented" id="aspect-selector">
-              <button data-aspect="9:16" class="active" title="Vertical (TikTok, Reels, Shorts)">9:16</button>
+              <button data-aspect="9:16" class="active" title="Vertical (Celular / Reels / TikTok)">9:16</button>
               <button data-aspect="16:9" title="Horizontal (YouTube)">16:9</button>
               <button data-aspect="1:1" title="Quadrado">1:1</button>
               <button data-aspect="4:5" title="Retrato (Instagram)">4:5</button>
@@ -35,75 +35,129 @@
           <div class="control-group">
             <label>Enquadramento</label>
             <div class="segmented" id="fit-selector">
-              <button data-fit="crop" class="active" title="Preenche toda a tela (Crop/Zoom)">Preencher</button>
-              <button data-fit="blur" title="Vídeo inteiro com fundo desfocado">Blur</button>
-              <button data-fit="fit" title="Vídeo inteiro com barras pretas">Ajustar</button>
+              <button data-fit="crop" class="active" title="Preenche toda a tela">Preencher</button>
+              <button data-fit="blur" title="Fundo desfocado">Blur</button>
+              <button data-fit="fit" title="Ajuste livre com o mouse">Ajustar</button>
             </div>
           </div>
         </div>
 
         <div class="topbar-actions">
-          <button id="btn-open-draft" class="btn btn-ghost" title="Abrir rascunho (.toktuja)">
-            📂 Abrir
-          </button>
-          <button id="btn-save-draft" class="btn btn-ghost" title="Salvar rascunho do projeto">
-            💾 Rascunho
-          </button>
-          <button id="btn-shortcuts" class="btn btn-ghost" title="Configurar atalhos de teclado">
-            ⌨ Atalhos
-          </button>
+          <button id="btn-open-draft" class="btn btn-ghost" title="Abrir rascunho (.toktuja)">📂 Abrir</button>
+          <button id="btn-save-draft" class="btn btn-ghost" title="Salvar rascunho">💾 Rascunho</button>
+          <button id="btn-shortcuts" class="btn btn-ghost" title="Configurar atalhos">⌨ Atalhos</button>
           <select id="export-resolution" class="select-res" title="Resolução de exportação">
             <option value="2160p">4K (2160p)</option>
             <option value="1080p" selected>1080p</option>
             <option value="720p">720p</option>
             <option value="480p">480p</option>
           </select>
-          <select id="export-fps" class="select-res" title="Taxa de quadros (FPS)">
+          <select id="export-fps" class="select-res" title="FPS">
             <option value="24">24 fps</option>
             <option value="30" selected>30 fps</option>
             <option value="60">60 fps</option>
             <option value="120">120 fps</option>
           </select>
-          <button id="btn-export" class="btn btn-primary">
-            Exportar Vídeo
-          </button>
+          <button id="btn-export" class="btn btn-primary">Exportar Vídeo</button>
         </div>
       </header>
 
       <!-- Main Workspace -->
       <main class="workspace">
-        <!-- Left Sidebar: Media & Inspector -->
+        <!-- Left Sidebar: Beginner-friendly 3-tab Navigation -->
         <aside class="sidebar">
-          <section class="panel">
-            <div class="panel-header">
-              <h2>Mídia</h2>
+          <nav class="sidebar-tabs" id="sidebar-tabs">
+            <button class="tab-btn active" data-tab="media">1. Mídia</button>
+            <button class="tab-btn" data-tab="edit">2. Editar</button>
+            <button class="tab-btn" data-tab="tools">3. Ferramentas</button>
+          </nav>
+
+          <!-- Tab 1: Mídia -->
+          <div id="tab-media" class="tab-pane active">
+            <div class="guide-card">
+              <strong>Comece por aqui</strong>
+              <p>Adicione seus vídeos, imagens ou músicas. Você também pode arrastar arquivos direto para a janela.</p>
             </div>
             <div class="import-buttons">
               <button id="btn-add-video" class="btn btn-secondary btn-full">
-                <span>+ Adicionar Vídeo / Overlay</span>
+                <span>🎬 Adicionar Vídeo</span>
                 <kbd data-shortcut-label="addVideo"></kbd>
               </button>
               <button id="btn-add-image" class="btn btn-secondary btn-full">
-                <span>+ Adicionar Imagem / Overlay</span>
+                <span>🖼 Adicionar Imagem / Overlay</span>
                 <kbd data-shortcut-label="addImage"></kbd>
               </button>
               <button id="btn-add-audio" class="btn btn-secondary btn-full">
-                <span>+ Adicionar Música / Áudio</span>
+                <span>🎵 Adicionar Música / Áudio</span>
                 <kbd data-shortcut-label="addAudio"></kbd>
               </button>
             </div>
-            <p class="hint">Dica: Arraste vídeos, imagens, músicas ou rascunhos (.toktuja) para a janela.</p>
-          </section>
+            <div class="guide-tips">
+              <div class="tip-item"><span>✂</span> Posicione a linha azul e aperte <b>Cortar (S)</b> para dividir um vídeo.</div>
+              <div class="tip-item"><span>↕</span> Arraste clipes para cima/baixo na timeline para criar camadas.</div>
+            </div>
+          </div>
 
-          <section class="panel inspector" id="inspector-panel">
+          <!-- Tab 2: Editar (Inspector + Velocidade) -->
+          <div id="tab-edit" class="tab-pane">
             <div class="panel-header">
-              <h2>Inspetor</h2>
+              <h2>Ajustes do Clipe</h2>
               <span id="inspector-badge" class="badge">Nada selecionado</span>
             </div>
             <div id="inspector-body" class="inspector-body">
-              <p class="empty-msg">Selecione um clipe na timeline para ajustar volume, corte ou enquadramento.</p>
+              <p class="empty-msg">Clique em um vídeo, imagem ou áudio na timeline para ajustar velocidade, volume, espelhamento ou posição.</p>
             </div>
-          </section>
+          </div>
+
+          <!-- Tab 3: Ferramentas Criativas & IA -->
+          <div id="tab-tools" class="tab-pane">
+            <div class="tool-grid">
+              <button id="tool-captions" class="tool-card">
+                <span class="tool-icon">💬</span>
+                <div>
+                  <strong>Legendas Automáticas</strong>
+                  <small>Gera legendas sincronizadas no vídeo</small>
+                </div>
+              </button>
+              <button id="tool-transcribe" class="tool-card">
+                <span class="tool-icon">📝</span>
+                <div>
+                  <strong>Transcrever Vídeo</strong>
+                  <small>Extrai todo o texto falado no vídeo</small>
+                </div>
+              </button>
+              <button id="tool-bgremove" class="tool-card">
+                <span class="tool-icon">🪄</span>
+                <div>
+                  <strong>Removedor de Fundo</strong>
+                  <small>Chroma Key ou recorte de imagem PNG</small>
+                </div>
+              </button>
+              <button id="tool-cover" class="tool-card">
+                <span class="tool-icon">🎨</span>
+                <div>
+                  <strong>Criador de Capas</strong>
+                  <small>Crie capas com título para seu vídeo</small>
+                </div>
+              </button>
+              <button id="tool-carousel" class="tool-card">
+                <span class="tool-icon">🎞</span>
+                <div>
+                  <strong>Vídeo para Carrossel</strong>
+                  <small>Transforma o vídeo em slides PNG</small>
+                </div>
+              </button>
+            </div>
+
+            <!-- Active Subtitles Summary -->
+            <div id="subtitles-panel" class="subtitles-box hidden">
+              <div class="panel-header">
+                <h2>Legendas (<span id="sub-count">0</span>)</h2>
+                <label class="inline-check"><input id="chk-burn-subs" type="checkbox" checked /> Gravar no vídeo</label>
+              </div>
+              <div id="subtitles-list" class="subtitles-list"></div>
+            </div>
+          </div>
         </aside>
 
         <!-- Center: Video Preview -->
@@ -112,6 +166,7 @@
             <div class="preview-stage ratio-9-16" id="preview-stage">
               <video id="preview-bg-video" class="preview-bg-video hidden" muted playsinline></video>
               <div id="preview-layers" class="preview-layers"></div>
+              <div id="preview-subtitle-overlay" class="preview-subtitle-overlay hidden"></div>
               <div id="transform-box" class="transform-box hidden">
                 <div class="tf-handle tf-nw" data-handle="nw"></div>
                 <div class="tf-handle tf-ne" data-handle="ne"></div>
@@ -119,7 +174,11 @@
                 <div class="tf-handle tf-se" data-handle="se"></div>
               </div>
               <div id="preview-empty" class="preview-empty">
-                <span>Adicione um vídeo ou imagem para começar</span>
+                <div class="empty-hero">
+                  <span class="empty-hero-icon">📱</span>
+                  <strong>Bem-vindo ao Toktuja</strong>
+                  <span>Clique em "Adicionar Vídeo" à esquerda ou arraste um arquivo aqui</span>
+                </div>
               </div>
             </div>
           </div>
@@ -134,8 +193,8 @@
               <button id="btn-step-forward" class="btn-icon" title="Avançar">⏭</button>
             </div>
             <div class="transport-right">
-              <button id="btn-mute-master" class="btn-icon" title="Silenciar áudio dos vídeos">🔊</button>
-              <input id="master-video-volume" type="range" min="0" max="1.5" step="0.05" value="1" title="Volume geral dos vídeos" />
+              <button id="btn-mute-master" class="btn-icon" title="Silenciar vídeos">🔊</button>
+              <input id="master-video-volume" type="range" min="0" max="1.5" step="0.05" value="1" title="Volume geral" />
             </div>
           </div>
         </section>
@@ -195,11 +254,140 @@
           <h3>Atalhos Customizáveis</h3>
           <button id="btn-close-shortcuts" class="btn-icon">✕</button>
         </div>
-        <p class="modal-desc">Clique em um atalho e pressione a nova tecla ou combinação (ex: S, Ctrl+B, Espaço).</p>
+        <p class="modal-desc">Clique em um atalho e pressione a nova tecla ou combinação.</p>
         <div id="shortcuts-list" class="shortcuts-list"></div>
         <div class="modal-footer">
           <button id="btn-reset-shortcuts" class="btn btn-ghost">Restaurar Padrões</button>
           <button id="btn-done-shortcuts" class="btn btn-primary">Concluir</button>
+        </div>
+      </div>
+    </div>
+
+    <!-- Transcript Modal -->
+    <div id="modal-transcript" class="modal hidden">
+      <div class="modal-card">
+        <div class="modal-header">
+          <h3>Transcrição do Vídeo</h3>
+          <button id="btn-close-transcript" class="btn-icon">✕</button>
+        </div>
+        <p id="transcript-status" class="modal-desc">Selecione o idioma e clique em Transcrever.</p>
+        <div class="field-row">
+          <select id="transcript-lang" class="select-res">
+            <option value="pt" selected>Português (PT)</option>
+            <option value="en">Inglês (EN)</option>
+            <option value="es">Espanhol (ES)</option>
+            <option value="auto">Detectar automaticamente</option>
+          </select>
+          <button id="btn-run-transcribe" class="btn btn-primary">Iniciar Transcrição</button>
+        </div>
+        <textarea id="transcript-text" class="transcript-area" rows="9" placeholder="O texto transcrito aparecerá aqui..."></textarea>
+        <div class="modal-footer">
+          <button id="btn-copy-transcript" class="btn btn-secondary">Copiar Texto</button>
+          <button id="btn-save-transcript" class="btn btn-secondary">Salvar .TXT</button>
+          <button id="btn-apply-captions" class="btn btn-primary">Usar como Legendas</button>
+        </div>
+      </div>
+    </div>
+
+    <!-- Background Remover Modal -->
+    <div id="modal-bgremove" class="modal hidden">
+      <div class="modal-card">
+        <div class="modal-header">
+          <h3>Removedor de Plano de Fundo</h3>
+          <button id="btn-close-bgremove" class="btn-icon">✕</button>
+        </div>
+        <p id="bgremove-target-info" class="modal-desc">Selecione um vídeo ou imagem na timeline.</p>
+        <div class="field">
+          <label><input id="bg-enable" type="checkbox" /> Ativar remoção de cor de fundo (Chroma Key)</label>
+        </div>
+        <div class="field-row">
+          <label>Cor a remover:</label>
+          <div class="color-presets">
+            <button class="color-dot" data-color="#00ff00" style="background:#00ff00" title="Verde"></button>
+            <button class="color-dot" data-color="#0000ff" style="background:#0000ff" title="Azul"></button>
+            <button class="color-dot" data-color="#000000" style="background:#000000" title="Preto"></button>
+            <button class="color-dot" data-color="#ffffff" style="background:#ffffff" title="Branco"></button>
+            <input id="bg-color" type="color" value="#00ff00" />
+          </div>
+        </div>
+        <div class="field">
+          <div class="field-row"><label>Sensibilidade</label><span id="bg-sim-val">18%</span></div>
+          <input id="bg-sim" type="range" min="0.02" max="0.6" step="0.01" value="0.18" />
+        </div>
+        <div class="field">
+          <div class="field-row"><label>Suavidade das bordas</label><span id="bg-blend-val">5%</span></div>
+          <input id="bg-blend" type="range" min="0" max="0.3" step="0.01" value="0.05" />
+        </div>
+        <div class="modal-footer">
+          <button id="btn-smart-cutout" class="btn btn-secondary hidden">Recorte Automático (Imagem PNG)</button>
+          <button id="btn-done-bgremove" class="btn btn-primary">Aplicar</button>
+        </div>
+      </div>
+    </div>
+
+    <!-- Cover Creator Modal -->
+    <div id="modal-cover" class="modal hidden">
+      <div class="modal-card modal-wide">
+        <div class="modal-header">
+          <h3>Criador de Capas de Vídeo</h3>
+          <button id="btn-close-cover" class="btn-icon">✕</button>
+        </div>
+        <div class="cover-layout">
+          <canvas id="cover-canvas" width="540" height="960" class="cover-canvas"></canvas>
+          <div class="cover-controls">
+            <div class="field">
+              <label>Título da Capa</label>
+              <input id="cover-title" type="text" class="text-input" value="MEU VÍDEO" placeholder="Digite o título..." />
+            </div>
+            <div class="field">
+              <label>Subtítulo (opcional)</label>
+              <input id="cover-subtitle" type="text" class="text-input" value="" placeholder="Ex: Parte 1" />
+            </div>
+            <div class="field-row">
+              <label>Cor do Texto</label>
+              <input id="cover-color" type="color" value="#ffffff" />
+            </div>
+            <div class="field-row">
+              <label>Cor de Destaque / Fundo</label>
+              <input id="cover-accent" type="color" value="#38bdf8" />
+            </div>
+            <div class="field">
+              <div class="field-row"><label>Tamanho do Título</label><span id="cover-size-val">56px</span></div>
+              <input id="cover-size" type="range" min="24" max="110" step="2" value="56" />
+            </div>
+            <div class="field">
+              <div class="field-row"><label>Posição Vertical</label><span id="cover-y-val">50%</span></div>
+              <input id="cover-y" type="range" min="15" max="85" step="1" value="50" />
+            </div>
+            <button id="btn-cover-refresh" class="btn btn-secondary">Capturar Frame Atual</button>
+            <button id="btn-cover-save" class="btn btn-secondary">Salvar Capa (.PNG)</button>
+            <button id="btn-cover-insert" class="btn btn-primary">Inserir na Timeline (3s)</button>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <!-- Carousel Modal -->
+    <div id="modal-carousel" class="modal hidden">
+      <div class="modal-card">
+        <div class="modal-header">
+          <h3>Vídeo para Carrossel</h3>
+          <button id="btn-close-carousel" class="btn-icon">✕</button>
+        </div>
+        <p class="modal-desc">Extrai quadros distribuídos igualmente ao longo do vídeo selecionado e salva como imagens prontas para postar.</p>
+        <div class="field-row">
+          <label>Quantidade de slides:</label>
+          <select id="carousel-count" class="select-res">
+            <option value="3">3 slides</option>
+            <option value="5" selected>5 slides</option>
+            <option value="8">8 slides</option>
+            <option value="10">10 slides</option>
+          </select>
+        </div>
+        <p id="carousel-status" class="modal-desc"></p>
+        <div id="carousel-preview" class="carousel-preview"></div>
+        <div class="modal-footer">
+          <button id="btn-run-carousel" class="btn btn-primary">Escolher Pasta e Gerar</button>
         </div>
       </div>
     </div>
@@ -237,7 +425,6 @@
       </div>
     </div>
 
-    <audio id="preview-audio" class="hidden"></audio>
     <script type="module" src="/src/main.ts"></script>
   </body>
 </html>

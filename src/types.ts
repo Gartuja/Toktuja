@@ -12,6 +12,13 @@ export interface MediaMetadata {
   has_audio: boolean;
 }
 
+export interface SubtitleSegment {
+  id: string;
+  start: number;
+  end: number;
+  text: string;
+}
+
 export interface VideoClip {
   id: string;
   path: string;
@@ -23,6 +30,7 @@ export interface VideoClip {
   endTime: number;
   timelineStart: number;
   trackIndex: number;
+  speed: number; // 0.25..4.0
   volume: number;
   muted: boolean;
   hasAudio: boolean;
@@ -31,6 +39,10 @@ export interface VideoClip {
   zoom: number;  // 0.2..3.0
   flipH: boolean;
   flipV: boolean;
+  bgRemoveEnabled: boolean;
+  bgRemoveColor: string;
+  bgRemoveSimilarity: number;
+  bgRemoveBlend: number;
   thumbUrl?: string;
 }
 
@@ -51,6 +63,8 @@ export interface AudioClip {
 export interface ProjectState {
   videoClips: VideoClip[];
   audioClips: AudioClip[];
+  subtitles: SubtitleSegment[];
+  burnSubtitles: boolean;
   aspectRatio: AspectRatio;
   customAspectW: number;
   customAspectH: number;
