@@ -19,8 +19,8 @@ async fn export_project(app: AppHandle, request: ExportRequest) -> Result<String
 }
 
 #[tauri::command]
-async fn transcribe_media(path: String, language: String) -> Result<Vec<SubtitleSegment>, String> {
-    ffmpeg::transcribe_media(path, language).await
+async fn transcribe_media(path: String, language: String, quality: String) -> Result<Vec<SubtitleSegment>, String> {
+    ffmpeg::transcribe_media(path, language, quality).await
 }
 
 #[tauri::command]

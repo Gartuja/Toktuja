@@ -87,7 +87,11 @@ let lastFrameTs = 0;
 let hasUnsavedChanges = false;
 let loadedBgSrc = "";
 let lastSegments: SubtitleSegment[] = [];
-let coverSnapshot: HTMLCanvasElement | null = null;
+let coverSourceImg: HTMLImageElement | HTMLVideoElement | null = null;
+let coverTemplate: "classic" | "pill" | "neon" | "cinema" | "impact" = "classic";
+let coverBgMode: "blur" | "crop" | "fit" = "blur";
+let coverTextX = 0.5;
+let coverTextY = 0.5;
 
 const audioPlayers = new Map<string, HTMLAudioElement>();
 const visualPlayers = new Map<string, HTMLVideoElement | HTMLImageElement>();
@@ -135,6 +139,7 @@ const modalTranscript = document.getElementById("modal-transcript") as HTMLDivEl
 const transcriptStatus = document.getElementById("transcript-status") as HTMLParagraphElement;
 const transcriptText = document.getElementById("transcript-text") as HTMLTextAreaElement;
 const transcriptLang = document.getElementById("transcript-lang") as HTMLSelectElement;
+const transcriptQuality = document.getElementById("transcript-quality") as HTMLSelectElement;
 
 const modalBgRemove = document.getElementById("modal-bgremove") as HTMLDivElement;
 const modalCover = document.getElementById("modal-cover") as HTMLDivElement;
@@ -1485,10 +1490,12 @@ async function runTranscription(autoApplyCaptions: boolean): Promise<void> {
   transcriptText.value = "";
 
   try {
-    const lang = transcriptLang.value || "pt";
+    const lang = transcriptLang.value || "auto";
+    const quality = transcriptQuality.value || "small";
     const segments = await invoke<SubtitleSegment[]>("transcribe_media", {
       path: clip.path,
       language: lang,
+      quality,
     });
     lastSegments = segments.map((s) => ({
       ...s,
@@ -1597,93 +1604,166 @@ async function runSmartImageCutout(): Promise<void> {
   renderAll();
 }
 
-function captureCurrentPreviewSnapshot(): HTMLCanvasElement {
-  const c = document.createElement("canvas");
-  c.width = 540;
-  c.height = 960;
-  if (state.aspectRatio === "16:9") {
-    c.width = 960;
-    c.height = 540;
-  } else if (state.aspectRatio === "1:1") {
-    c.width = 720;
-    c.height = 720;
-  } else if (state.aspectRatio === "4:5") {
-    c.width = 720;
-    c.height = 900;
+function getCoverDimensions(): { w: number; h: number } {
+  if (state.aspectRatio === "16:9") return { w: 960, h: 540 };
+  if (state.aspectRatio === "1:1") return { w: 720, h: 720 };
+  if (state.aspectRatio === "4:5") return { w: 720, h: 900 };
+  if (state.aspectRatio === "custom") {
+    const cw = Math.max(1, state.customAspectW);
+    const ch = Math.max(1, state.customAspectH);
+    return cw >= ch
+      ? { w: Math.round(540 * (cw / ch)), h: 540 }
+      : { w: 540, h: Math.round(540 * (ch / cw)) };
   }
-  const ctx = c.getContext("2d")!;
-  ctx.fillStyle = "#05070b";
-  ctx.fillRect(0, 0, c.width, c.height);
+  return { w: 540, h: 960 };
+}
 
-  const active = findActiveVideoClipsAtTime(playheadTime);
-  for (const { clip } of active) {
-    const el = visualPlayers.get(clip.id);
-    if (!el) continue;
-    const nw = el instanceof HTMLVideoElement ? el.videoWidth : el.naturalWidth;
-    const nh = el instanceof HTMLVideoElement ? el.videoHeight : el.naturalHeight;
-    if (!nw || !nh) continue;
-    const scale = state.fitMode === "crop"
-      ? Math.max(c.width / nw, c.height / nh) * Math.max(1, clip.zoom)
-      : Math.min(c.width / nw, c.height / nh) * clip.zoom;
-    const dw = nw * scale;
-    const dh = nh * scale;
-    const dx = (c.width - dw) / 2 + clip.cropX * (c.width / 2);
-    const dy = (c.height - dh) / 2 + clip.cropY * (c.height / 2);
-    ctx.drawImage(el, dx, dy, dw, dh);
-  }
-  return c;
+function drawRoundedRect(ctx: CanvasRenderingContext2D, x: number, y: number, w: number, h: number, r: number): void {
+  ctx.beginPath();
+  ctx.moveTo(x + r, y);
+  ctx.arcTo(x + w, y, x + w, y + h, r);
+  ctx.arcTo(x + w, y + h, x, y + h, r);
+  ctx.arcTo(x, y + h, x, y, r);
+  ctx.arcTo(x, y, x + w, y, r);
+  ctx.closePath();
 }
 
 function drawCoverCanvas(): void {
-  if (!coverSnapshot) coverSnapshot = captureCurrentPreviewSnapshot();
-  coverCanvas.width = coverSnapshot.width;
-  coverCanvas.height = coverSnapshot.height;
-  coverCanvas.style.height = "380px";
-  coverCanvas.style.width = `${Math.round(380 * (coverSnapshot.width / coverSnapshot.height))}px`;
+  const { w, h } = getCoverDimensions();
+  coverCanvas.width = w;
+  coverCanvas.height = h;
+  const previewH = w > h ? Math.round(240 * (h / w)) : Math.min(390, Math.round(240 * (h / w)));
+  coverCanvas.style.width = "240px";
+  coverCanvas.style.height = `${previewH}px`;
 
   const ctx = coverCanvas.getContext("2d")!;
-  ctx.drawImage(coverSnapshot, 0, 0);
+  ctx.fillStyle = "#05070b";
+  ctx.fillRect(0, 0, w, h);
 
-  const title = (document.getElementById("cover-title") as HTMLInputElement).value.trim();
+  // Draw background source
+  const srcEl = coverSourceImg ?? (() => {
+    const active = findActiveVideoClipsAtTime(playheadTime);
+    const first = active[0]?.clip;
+    return first ? visualPlayers.get(first.id) ?? null : null;
+  })();
+
+  if (srcEl) {
+    const nw = srcEl instanceof HTMLVideoElement ? srcEl.videoWidth : srcEl.naturalWidth;
+    const nh = srcEl instanceof HTMLVideoElement ? srcEl.videoHeight : srcEl.naturalHeight;
+    if (nw > 0 && nh > 0) {
+      if (coverBgMode === "blur") {
+        const bgScale = Math.max(w / nw, h / nh) * 1.08;
+        ctx.save();
+        ctx.filter = "blur(18px) brightness(0.6)";
+        ctx.drawImage(srcEl, (w - nw * bgScale) / 2, (h - nh * bgScale) / 2, nw * bgScale, nh * bgScale);
+        ctx.restore();
+        const fgScale = Math.min(w / nw, h / nh);
+        ctx.drawImage(srcEl, (w - nw * fgScale) / 2, (h - nh * fgScale) / 2, nw * fgScale, nh * fgScale);
+      } else if (coverBgMode === "crop") {
+        const sc = Math.max(w / nw, h / nh);
+        ctx.drawImage(srcEl, (w - nw * sc) / 2, (h - nh * sc) / 2, nw * sc, nh * sc);
+      } else {
+        const sc = Math.min(w / nw, h / nh);
+        ctx.drawImage(srcEl, (w - nw * sc) / 2, (h - nh * sc) / 2, nw * sc, nh * sc);
+      }
+    }
+  }
+
+  if (coverTemplate === "cinema") {
+    const grad = ctx.createLinearGradient(0, h * 0.45, 0, h);
+    grad.addColorStop(0, "rgba(0,0,0,0)");
+    grad.addColorStop(1, "rgba(0,0,0,0.85)");
+    ctx.fillStyle = grad;
+    ctx.fillRect(0, h * 0.45, w, h * 0.55);
+  }
+
+  const title = (document.getElementById("cover-title") as HTMLTextAreaElement).value.trim();
   const subtitle = (document.getElementById("cover-subtitle") as HTMLInputElement).value.trim();
   const color = (document.getElementById("cover-color") as HTMLInputElement).value;
   const accent = (document.getElementById("cover-accent") as HTMLInputElement).value;
+  const font = (document.getElementById("cover-font") as HTMLSelectElement).value;
   const size = parseInt((document.getElementById("cover-size") as HTMLInputElement).value, 10);
-  const yPct = parseInt((document.getElementById("cover-y") as HTMLInputElement).value, 10) / 100;
+  const tiltDeg = parseInt((document.getElementById("cover-tilt") as HTMLInputElement).value, 10);
 
-  const y = coverCanvas.height * yPct;
+  const cx = w * coverTextX;
+  const cy = h * coverTextY;
+
+  ctx.save();
+  ctx.translate(cx, cy);
+  ctx.rotate((tiltDeg * Math.PI) / 180);
   ctx.textAlign = "center";
   ctx.textBaseline = "middle";
 
-  if (title) {
-    ctx.font = `900 ${size}px "Segoe UI", sans-serif`;
-    const metrics = ctx.measureText(title);
-    const padX = 28;
-    const boxW = Math.min(coverCanvas.width - 40, metrics.width + padX * 2);
-    const boxH = size + 26;
-    ctx.fillStyle = accent;
-    ctx.fillRect((coverCanvas.width - boxW) / 2, y - boxH / 2, boxW, boxH);
+  const lines = title ? title.split("\n").filter((l) => l.trim().length > 0) : [];
+  const lineH = size * 1.15;
+  const startY = -((lines.length - 1) * lineH) / 2;
 
-    ctx.fillStyle = color;
-    ctx.shadowColor = "rgba(0,0,0,0.6)";
-    ctx.shadowBlur = 8;
-    ctx.fillText(title, coverCanvas.width / 2, y, coverCanvas.width - 60);
-    ctx.shadowBlur = 0;
+  if (lines.length > 0) {
+    ctx.font = `900 ${size}px ${font}`;
+    const maxLineW = Math.min(w - 48, Math.max(...lines.map((l) => ctx.measureText(l).width)));
+    const totalH = lines.length * lineH + 22;
+
+    if (coverTemplate === "pill") {
+      ctx.fillStyle = accent;
+      drawRoundedRect(ctx, -(maxLineW + 44) / 2, -totalH / 2, maxLineW + 44, totalH, 16);
+      ctx.fill();
+    } else if (coverTemplate === "impact") {
+      ctx.fillStyle = accent;
+      ctx.fillRect(-(maxLineW + 40) / 2, -totalH / 2, maxLineW + 40, totalH);
+      ctx.lineWidth = 4;
+      ctx.strokeStyle = "#000000";
+      ctx.strokeRect(-(maxLineW + 40) / 2, -totalH / 2, maxLineW + 40, totalH);
+    }
+
+    lines.forEach((line, idx) => {
+      const ly = startY + idx * lineH;
+      if (coverTemplate === "neon") {
+        ctx.shadowColor = accent;
+        ctx.shadowBlur = 22;
+        ctx.lineWidth = 4;
+        ctx.strokeStyle = accent;
+        ctx.strokeText(line, 0, ly, w - 50);
+      } else if (coverTemplate === "classic" || coverTemplate === "cinema") {
+        ctx.shadowColor = "rgba(0,0,0,0.85)";
+        ctx.shadowBlur = 10;
+        ctx.lineWidth = Math.max(5, Math.round(size * 0.14));
+        ctx.strokeStyle = "#000000";
+        ctx.strokeText(line, 0, ly, w - 50);
+      }
+      ctx.fillStyle = color;
+      ctx.fillText(line, 0, ly, w - 50);
+      ctx.shadowBlur = 0;
+    });
   }
 
   if (subtitle) {
-    const subSize = Math.max(20, Math.round(size * 0.55));
-    ctx.font = `700 ${subSize}px "Segoe UI", sans-serif`;
-    ctx.fillStyle = "#ffffff";
-    ctx.strokeStyle = "#000000";
-    ctx.lineWidth = 6;
-    ctx.strokeText(subtitle, coverCanvas.width / 2, y + size * 0.95);
-    ctx.fillText(subtitle, coverCanvas.width / 2, y + size * 0.95);
+    const subSize = Math.max(18, Math.round(size * 0.45));
+    const subY = (lines.length * lineH) / 2 + subSize * 0.85;
+    ctx.font = `700 ${subSize}px ${font}`;
+    const sw = Math.min(w - 60, ctx.measureText(subtitle).width + 26);
+    ctx.fillStyle = "rgba(0,0,0,0.72)";
+    drawRoundedRect(ctx, -sw / 2, subY - subSize * 0.7, sw, subSize * 1.4, 8);
+    ctx.fill();
+    ctx.fillStyle = accent;
+    ctx.fillText(subtitle, 0, subY, w - 70);
   }
+
+  ctx.restore();
 }
 
 async function openCoverModal(): Promise<void> {
-  coverSnapshot = captureCurrentPreviewSnapshot();
+  coverSourceImg = null;
+  coverTextX = 0.5;
+  coverTextY = 0.5;
+
+  const slider = document.getElementById("cover-frame-slider") as HTMLInputElement;
+  const clip = getSelectedOrPrimaryVideoClip();
+  const maxDur = clip ? clip.endTime : Math.max(1, getTotalVideoDuration());
+  slider.min = clip ? String(clip.startTime) : "0";
+  slider.max = String(maxDur);
+  slider.value = String(playheadTime);
+  document.getElementById("cover-time-val")!.textContent = formatTime(playheadTime);
+
   drawCoverCanvas();
   modalCover.classList.remove("hidden");
 }
@@ -1890,19 +1970,91 @@ function initEvents(): void {
     modalBgRemove.classList.add("hidden");
   };
 
-  // Cover Creator Modal
+  // Cover Creator Modal (CapCut style)
   document.getElementById("btn-close-cover")!.onclick = () => modalCover.classList.add("hidden");
-  ["cover-title", "cover-subtitle", "cover-color", "cover-accent", "cover-size", "cover-y"].forEach((id) => {
+  ["cover-title", "cover-subtitle", "cover-color", "cover-accent", "cover-font", "cover-size", "cover-tilt"].forEach((id) => {
     document.getElementById(id)!.oninput = () => {
       document.getElementById("cover-size-val")!.textContent = `${(document.getElementById("cover-size") as HTMLInputElement).value}px`;
-      document.getElementById("cover-y-val")!.textContent = `${(document.getElementById("cover-y") as HTMLInputElement).value}%`;
+      document.getElementById("cover-tilt-val")!.textContent = `${(document.getElementById("cover-tilt") as HTMLInputElement).value}°`;
       drawCoverCanvas();
     };
   });
+
+  document.querySelectorAll<HTMLButtonElement>("#cover-templates .tpl-btn").forEach((btn) => {
+    btn.onclick = () => {
+      document.querySelectorAll("#cover-templates .tpl-btn").forEach((b) => b.classList.remove("active"));
+      btn.classList.add("active");
+      coverTemplate = (btn.dataset.tpl as typeof coverTemplate) || "classic";
+      drawCoverCanvas();
+    };
+  });
+
+  document.querySelectorAll<HTMLButtonElement>("#cover-bg-modes .tpl-btn").forEach((btn) => {
+    btn.onclick = () => {
+      document.querySelectorAll("#cover-bg-modes .tpl-btn").forEach((b) => b.classList.remove("active"));
+      btn.classList.add("active");
+      coverBgMode = (btn.dataset.bgmode as typeof coverBgMode) || "blur";
+      drawCoverCanvas();
+    };
+  });
+
+  const coverSlider = document.getElementById("cover-frame-slider") as HTMLInputElement;
+  coverSlider.oninput = () => {
+    const t = parseFloat(coverSlider.value);
+    document.getElementById("cover-time-val")!.textContent = formatTime(t);
+    coverSourceImg = null;
+    const clip = getSelectedOrPrimaryVideoClip();
+    if (clip && clip.mediaType === "video") {
+      const el = visualPlayers.get(clip.id);
+      if (el instanceof HTMLVideoElement) {
+        el.currentTime = t;
+        el.addEventListener("seeked", () => drawCoverCanvas(), { once: true });
+      }
+    }
+  };
+
+  document.getElementById("btn-cover-upload")!.onclick = async () => {
+    const res = await open({
+      multiple: false,
+      filters: [{ name: "Imagem para Capa", extensions: ["png", "jpg", "jpeg", "webp"] }],
+    });
+    if (!res) return;
+    const imgPath = Array.isArray(res) ? res[0] : res;
+    const img = new Image();
+    img.onload = () => {
+      coverSourceImg = img;
+      drawCoverCanvas();
+    };
+    img.src = convertFileSrc(imgPath);
+  };
+
   document.getElementById("btn-cover-refresh")!.onclick = () => {
-    coverSnapshot = captureCurrentPreviewSnapshot();
+    coverSourceImg = null;
     drawCoverCanvas();
   };
+
+  // Drag text directly on cover canvas
+  coverCanvas.addEventListener("mousedown", (e) => {
+    e.preventDefault();
+    const rect = coverCanvas.getBoundingClientRect();
+    const startX = e.clientX;
+    const startY = e.clientY;
+    const origX = coverTextX;
+    const origY = coverTextY;
+
+    const onMove = (ev: MouseEvent) => {
+      coverTextX = Math.max(0.1, Math.min(0.9, origX + (ev.clientX - startX) / rect.width));
+      coverTextY = Math.max(0.1, Math.min(0.9, origY + (ev.clientY - startY) / rect.height));
+      drawCoverCanvas();
+    };
+    const onUp = () => {
+      window.removeEventListener("mousemove", onMove);
+      window.removeEventListener("mouseup", onUp);
+    };
+    window.addEventListener("mousemove", onMove);
+    window.addEventListener("mouseup", onUp);
+  });
+
   document.getElementById("btn-cover-save")!.onclick = async () => {
     const p = await save({ defaultPath: "capa-toktuja.png", filters: [{ name: "PNG", extensions: ["png"] }] });
     if (!p) return;

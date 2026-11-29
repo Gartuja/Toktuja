@@ -353,38 +353,39 @@ fn parse_srt_content(content: &str) -> Vec<SubtitleSegment> {
     segments
 }
 
-async fn ensure_whisper_model() -> Result<PathBuf, String> {
+async fn ensure_whisper_model(quality: &str) -> Result<PathBuf, String> {
     let local_app_data = std::env::var("LOCALAPPDATA")
         .map_err(|_| "Variável LOCALAPPDATA não encontrada.".to_string())?;
     let model_dir = PathBuf::from(local_app_data).join("Toktuja").join("models");
     std::fs::create_dir_all(&model_dir)
         .map_err(|e| format!("Não foi possível criar pasta de modelos: {e}"))?;
-    let model_path = model_dir.join("ggml-tiny.bin");
-    if model_path.exists() && std::fs::metadata(&model_path).map(|m| m.len() > 1_000_000).unwrap_or(false) {
+
+    let filename = match quality {
+        "tiny" => "ggml-tiny.bin",
+        "base" => "ggml-base.bin",
+        _ => "ggml-small.bin",
+    };
+    let model_path = model_dir.join(filename);
+    if model_path.exists() && std::fs::metadata(&model_path).map(|m| m.len() > 10_000_000).unwrap_or(false) {
         return Ok(model_path);
     }
 
-    let url = "https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-tiny.bin";
+    let url = format!("https://huggingface.co/ggerganov/whisper.cpp/resolve/main/{filename}");
     let status = Command::new("curl.exe")
-        .args([
-            "-L",
-            "-o",
-            &model_path.to_string_lossy(),
-            url,
-        ])
+        .args(["-L", "-o", &model_path.to_string_lossy(), &url])
         .status()
         .await
         .map_err(|e| format!("Falha ao baixar modelo Whisper: {e}"))?;
 
     if !status.success() || !model_path.exists() {
-        return Err("Falha ao baixar o modelo de transcrição Whisper (ggml-tiny.bin). Verifique sua internet.".to_string());
+        return Err(format!("Falha ao baixar o modelo {filename}. Verifique sua internet."));
     }
 
     Ok(model_path)
 }
 
-pub async fn transcribe_media(path: String, language: String) -> Result<Vec<SubtitleSegment>, String> {
-    let model_path = ensure_whisper_model().await?;
+pub async fn transcribe_media(path: String, language: String, quality: String) -> Result<Vec<SubtitleSegment>, String> {
+    let model_path = ensure_whisper_model(&quality).await?;
     let temp_srt = std::env::temp_dir().join(format!(
         "toktuja_sub_{}.srt",
         std::time::SystemTime::now()
@@ -396,14 +397,15 @@ pub async fn transcribe_media(path: String, language: String) -> Result<Vec<Subt
     let escaped_model = escape_ffmpeg_path(&model_path.to_string_lossy());
     let escaped_dest = escape_ffmpeg_path(&temp_srt.to_string_lossy());
     let lang = if language.trim().is_empty() {
-        "pt"
+        "auto"
     } else {
         language.trim()
     };
 
     let af = format!(
-        "aformat=sample_rates=16000:channel_layouts=mono,\
-         whisper=model={escaped_model}:language={lang}:format=srt:destination={escaped_dest}:use_gpu=true"
+        "highpass=f=80,lowpass=f=8000,dynaudnorm=f=150:g=15,\
+         aformat=sample_rates=16000:channel_layouts=mono,\
+         whisper=model={escaped_model}:language={lang}:format=srt:destination={escaped_dest}:max_len=42:use_gpu=true"
     );
 
     let ffmpeg = find_binary("ffmpeg");

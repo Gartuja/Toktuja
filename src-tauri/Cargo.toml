@@ -1,6 +1,6 @@
 [package]
 name = "toktuja"
-version = "0.4.0"
+version = "0.4.1"
 description = "Toktuja - Editor de vídeo leve e otimizado"
 authors = ["Gartuja"]
 edition = "2021"

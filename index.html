@@ -273,12 +273,17 @@
         <p id="transcript-status" class="modal-desc">Selecione o idioma e clique em Transcrever.</p>
         <div class="field-row">
           <select id="transcript-lang" class="select-res">
-            <option value="pt" selected>Português (PT)</option>
+            <option value="auto" selected>Detectar idioma (Auto)</option>
+            <option value="pt">Português (PT)</option>
             <option value="en">Inglês (EN)</option>
             <option value="es">Espanhol (ES)</option>
-            <option value="auto">Detectar automaticamente</option>
           </select>
-          <button id="btn-run-transcribe" class="btn btn-primary">Iniciar Transcrição</button>
+          <select id="transcript-quality" class="select-res" title="Precisão da IA Whisper">
+            <option value="small" selected>Alta Precisão (Small)</option>
+            <option value="base">Equilibrada (Base)</option>
+            <option value="tiny">Rápida (Tiny)</option>
+          </select>
+          <button id="btn-run-transcribe" class="btn btn-primary">Iniciar</button>
         </div>
         <textarea id="transcript-text" class="transcript-area" rows="9" placeholder="O texto transcrito aparecerá aqui..."></textarea>
         <div class="modal-footer">
@@ -325,43 +330,94 @@
       </div>
     </div>
 
-    <!-- Cover Creator Modal -->
+    <!-- Cover Creator Modal (CapCut Style) -->
     <div id="modal-cover" class="modal hidden">
-      <div class="modal-card modal-wide">
+      <div class="modal-card modal-cover">
         <div class="modal-header">
-          <h3>Criador de Capas de Vídeo</h3>
+          <h3>Editor de Capa (Estilo CapCut)</h3>
           <button id="btn-close-cover" class="btn-icon">✕</button>
         </div>
         <div class="cover-layout">
-          <canvas id="cover-canvas" width="540" height="960" class="cover-canvas"></canvas>
+          <div class="cover-preview-col">
+            <canvas id="cover-canvas" width="540" height="960" class="cover-canvas"></canvas>
+            <div class="field cover-scrubber">
+              <div class="field-row">
+                <label>Escolher momento do vídeo</label>
+                <span id="cover-time-val">00:00.0</span>
+              </div>
+              <input id="cover-frame-slider" type="range" min="0" max="10" step="0.1" value="0" />
+            </div>
+            <div class="cover-bg-actions">
+              <button id="btn-cover-upload" class="btn btn-secondary">🖼 Carregar Foto</button>
+              <button id="btn-cover-refresh" class="btn btn-secondary">📷 Usar Frame</button>
+            </div>
+          </div>
+
           <div class="cover-controls">
             <div class="field">
-              <label>Título da Capa</label>
-              <input id="cover-title" type="text" class="text-input" value="MEU VÍDEO" placeholder="Digite o título..." />
+              <label>Estilo / Template</label>
+              <div class="cover-templates" id="cover-templates">
+                <button class="tpl-btn active" data-tpl="classic">Clássico</button>
+                <button class="tpl-btn" data-tpl="pill">Destaque</button>
+                <button class="tpl-btn" data-tpl="neon">Neon</button>
+                <button class="tpl-btn" data-tpl="cinema">Cinema</button>
+                <button class="tpl-btn" data-tpl="impact">Impacto</button>
+              </div>
             </div>
+
             <div class="field">
-              <label>Subtítulo (opcional)</label>
-              <input id="cover-subtitle" type="text" class="text-input" value="" placeholder="Ex: Parte 1" />
+              <label>Fundo da Capa</label>
+              <div class="cover-templates" id="cover-bg-modes">
+                <button class="tpl-btn active" data-bgmode="blur">Blur (CapCut)</button>
+                <button class="tpl-btn" data-bgmode="crop">Preencher</button>
+                <button class="tpl-btn" data-bgmode="fit">Preto</button>
+              </div>
             </div>
+
+            <div class="field">
+              <label>Título da Capa (arraste o texto na imagem para mover)</label>
+              <textarea id="cover-title" class="text-input" rows="2" placeholder="Digite o título...">MEU VÍDEO</textarea>
+            </div>
+
+            <div class="field">
+              <label>Subtítulo / Selo (opcional)</label>
+              <input id="cover-subtitle" type="text" class="text-input" value="" placeholder="Ex: PARTE 1" />
+            </div>
+
             <div class="field-row">
-              <label>Cor do Texto</label>
-              <input id="cover-color" type="color" value="#ffffff" />
+              <div class="field" style="flex:1">
+                <label>Fonte</label>
+                <select id="cover-font" class="select-res">
+                  <option value="Segoe UI Black, Impact, sans-serif">Impacto (Bold)</option>
+                  <option value="Segoe UI, sans-serif">Moderna (Clean)</option>
+                  <option value="Georgia, serif">Elegante (Serif)</option>
+                  <option value="Consolas, monospace">Tech (Mono)</option>
+                </select>
+              </div>
+              <div class="field">
+                <label>Texto</label>
+                <input id="cover-color" type="color" value="#ffffff" />
+              </div>
+              <div class="field">
+                <label>Destaque</label>
+                <input id="cover-accent" type="color" value="#38bdf8" />
+              </div>
             </div>
-            <div class="field-row">
-              <label>Cor de Destaque / Fundo</label>
-              <input id="cover-accent" type="color" value="#38bdf8" />
-            </div>
+
             <div class="field">
               <div class="field-row"><label>Tamanho do Título</label><span id="cover-size-val">56px</span></div>
               <input id="cover-size" type="range" min="24" max="110" step="2" value="56" />
             </div>
+
             <div class="field">
-              <div class="field-row"><label>Posição Vertical</label><span id="cover-y-val">50%</span></div>
-              <input id="cover-y" type="range" min="15" max="85" step="1" value="50" />
+              <div class="field-row"><label>Inclinação</label><span id="cover-tilt-val">0°</span></div>
+              <input id="cover-tilt" type="range" min="-15" max="15" step="1" value="0" />
             </div>
-            <button id="btn-cover-refresh" class="btn btn-secondary">Capturar Frame Atual</button>
-            <button id="btn-cover-save" class="btn btn-secondary">Salvar Capa (.PNG)</button>
-            <button id="btn-cover-insert" class="btn btn-primary">Inserir na Timeline (3s)</button>
+
+            <div class="cover-footer-btns">
+              <button id="btn-cover-save" class="btn btn-secondary">💾 Salvar Capa (.PNG)</button>
+              <button id="btn-cover-insert" class="btn btn-primary">➕ Inserir no Vídeo (3s)</button>
+            </div>
           </div>
         </div>
       </div>
