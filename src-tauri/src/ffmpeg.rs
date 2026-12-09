@@ -1,9 +1,67 @@
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
 use std::process::Stdio;
+use std::sync::OnceLock;
 use tauri::{AppHandle, Emitter};
 use tokio::io::{AsyncBufReadExt, BufReader};
 use tokio::process::Command;
+
+#[cfg(windows)]
+const CREATE_NO_WINDOW: u32 = 0x08000000;
+
+fn new_hidden_tokio_cmd(program: &str) -> Command {
+    let mut cmd = Command::new(program);
+    #[cfg(windows)]
+    cmd.creation_flags(CREATE_NO_WINDOW);
+    cmd
+}
+
+fn new_hidden_std_cmd(program: &str) -> std::process::Command {
+    let mut cmd = std::process::Command::new(program);
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        cmd.creation_flags(CREATE_NO_WINDOW);
+    }
+    cmd
+}
+
+static BEST_ENCODER: OnceLock<Vec<String>> = OnceLock::new();
+
+fn detect_best_h264_encoder() -> &'static [String] {
+    BEST_ENCODER.get_or_init(|| {
+        let ffmpeg = find_binary("ffmpeg");
+        let candidates: &[(&str, &[&str])] = &[
+            ("h264_nvenc", &["-c:v", "h264_nvenc", "-preset", "p4", "-cq", "21", "-rc", "vbr"]),
+            ("h264_qsv", &["-c:v", "h264_qsv", "-preset", "veryfast", "-global_quality", "22"]),
+            ("h264_amf", &["-c:v", "h264_amf", "-quality", "speed"]),
+        ];
+
+        for (enc, flags) in candidates {
+            let ok = new_hidden_std_cmd(&ffmpeg)
+                .args(["-y", "-f", "lavfi", "-i", "color=c=black:s=256x256:d=0.1", "-c:v", enc, "-f", "null", "-"])
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .status()
+                .map(|s| s.success())
+                .unwrap_or(false);
+            if ok {
+                return flags.iter().map(|s| s.to_string()).collect();
+            }
+        }
+
+        vec![
+            "-c:v".to_string(),
+            "libx264".to_string(),
+            "-preset".to_string(),
+            "superfast".to_string(),
+            "-crf".to_string(),
+            "21".to_string(),
+            "-threads".to_string(),
+            "0".to_string(),
+        ]
+    })
+}
 
 #[derive(Debug, Serialize, Deserialize, Clone)]
 pub struct MediaMetadata {
@@ -169,7 +227,7 @@ fn escape_ffmpeg_path(p: &str) -> String {
 
 pub fn check_ffmpeg_available() -> bool {
     let bin = find_binary("ffmpeg");
-    std::process::Command::new(bin)
+    new_hidden_std_cmd(&bin)
         .arg("-version")
         .stdout(Stdio::null())
         .stderr(Stdio::null())
@@ -180,7 +238,7 @@ pub fn check_ffmpeg_available() -> bool {
 
 pub async fn probe_media(path: String) -> Result<MediaMetadata, String> {
     let ffprobe = find_binary("ffprobe");
-    let output = Command::new(ffprobe)
+    let output = new_hidden_tokio_cmd(&ffprobe)
         .args([
             "-v",
             "quiet",
@@ -371,7 +429,7 @@ async fn ensure_whisper_model(quality: &str) -> Result<PathBuf, String> {
     }
 
     let url = format!("https://huggingface.co/ggerganov/whisper.cpp/resolve/main/{filename}");
-    let status = Command::new("curl.exe")
+    let status = new_hidden_tokio_cmd("curl.exe")
         .args(["-L", "-o", &model_path.to_string_lossy(), &url])
         .status()
         .await
@@ -409,7 +467,7 @@ pub async fn transcribe_media(path: String, language: String, quality: String) -
     );
 
     let ffmpeg = find_binary("ffmpeg");
-    let output = Command::new(ffmpeg)
+    let output = new_hidden_tokio_cmd(&ffmpeg)
         .args(["-y", "-i", &path, "-vn", "-af", &af, "-f", "null", "-"])
         .output()
         .await
@@ -454,7 +512,7 @@ pub async fn export_carousel(
         let out_file = PathBuf::from(&output_dir).join(format!("slide_{:02}.png", k + 1));
         let out_str = out_file.to_string_lossy().to_string();
 
-        let status = Command::new(&ffmpeg)
+        let status = new_hidden_tokio_cmd(&ffmpeg)
             .args([
                 "-y",
                 "-ss",
@@ -542,9 +600,19 @@ pub async fn export_project(app: AppHandle, req: ExportRequest) -> Result<String
     }
 
     total_duration = total_duration.max(0.1);
+    let needs_alpha = sorted_videos.iter().any(|c| {
+        c.bg_remove_enabled
+            || (c.media_type == "image" && c.path.to_lowercase().ends_with(".png"))
+    });
+    let work_fmt = if needs_alpha { "rgba" } else { "yuv420p" };
+    let ov_fmt = if needs_alpha { "rgb" } else { "yuv420" };
+
+    let blur_w = ((target_w / 4).max(64)) & !1;
+    let blur_h = ((target_h / 4).max(64)) & !1;
+
     let mut filter_parts: Vec<String> = Vec::new();
     filter_parts.push(format!(
-        "color=c=black:s={target_w}x{target_h}:d={total_duration:.3}:r={export_fps},format=rgba[base0]"
+        "color=c=black:s={target_w}x{target_h}:d={total_duration:.3}:r={export_fps},format={work_fmt}[base0]"
     ));
     filter_parts.push(format!(
         "anullsrc=channel_layout=stereo:sample_rate=44100:d={total_duration:.3}[abase]"
@@ -593,16 +661,16 @@ pub async fn export_project(app: AppHandle, req: ExportRequest) -> Result<String
                 ov_x = format!("({target_w}-w)/2+({cx:.4})*({target_w}/2)");
                 ov_y = format!("({target_h}-h)/2+({cy:.4})*({target_h}/2)");
                 format!(
-                    "[{i}:v]fps={export_fps},format=rgba{extra_filters},scale={fit_w}:{fit_h}:force_original_aspect_ratio=decrease,\
+                    "[{i}:v]fps={export_fps},format={work_fmt}{extra_filters},scale={fit_w}:{fit_h}:force_original_aspect_ratio=decrease,\
                      setsar=1,{pts_expr}[v{i}]"
                 )
             }
             "blur" => format!(
-                "[{i}:v]fps={export_fps},format=rgba{extra_filters},split=2[bg{i}][fg{i}];\
-                 [bg{i}]scale={target_w}:{target_h}:force_original_aspect_ratio=increase,\
-                 crop={target_w}:{target_h},boxblur=20:5[bgb{i}];\
+                "[{i}:v]fps={export_fps},format={work_fmt}{extra_filters},split=2[bg{i}][fg{i}];\
+                 [bg{i}]scale={blur_w}:{blur_h}:force_original_aspect_ratio=increase,\
+                 crop={blur_w}:{blur_h},boxblur=5:2,scale={target_w}:{target_h}:flags=fast_bilinear[bgb{i}];\
                  [fg{i}]scale={target_w}:{target_h}:force_original_aspect_ratio=decrease[fgs{i}];\
-                 [bgb{i}][fgs{i}]overlay=(W-w)/2:(H-h)/2,setsar=1,format=rgba,\
+                 [bgb{i}][fgs{i}]overlay=(W-w)/2:(H-h)/2:format={ov_fmt},setsar=1,format={work_fmt},\
                  {pts_expr}[v{i}]"
             ),
             _ => {
@@ -612,7 +680,7 @@ pub async fn export_project(app: AppHandle, req: ExportRequest) -> Result<String
                 let x_expr = format!("(iw-{target_w})*(0.5+{:.4}*0.5)", cx);
                 let y_expr = format!("(ih-{target_h})*(0.5+{:.4}*0.5)", cy);
                 format!(
-                    "[{i}:v]fps={export_fps},format=rgba{extra_filters},scale={scaled_w}:{scaled_h}:force_original_aspect_ratio=increase,\
+                    "[{i}:v]fps={export_fps},format={work_fmt}{extra_filters},scale={scaled_w}:{scaled_h}:force_original_aspect_ratio=increase,\
                      crop={target_w}:{target_h}:{x_expr}:{y_expr},setsar=1,\
                      {pts_expr}[v{i}]"
                 )
@@ -622,7 +690,7 @@ pub async fn export_project(app: AppHandle, req: ExportRequest) -> Result<String
 
         let next_pad = format!("[ov{i}]");
         filter_parts.push(format!(
-            "{last_video_pad}[v{i}]overlay={ov_x}:{ov_y}:enable='between(t,{t_start:.3},{t_end:.3})'{next_pad}"
+            "{last_video_pad}[v{i}]overlay={ov_x}:{ov_y}:format={ov_fmt}:enable='between(t,{t_start:.3},{t_end:.3})'{next_pad}"
         ));
         last_video_pad = next_pad;
 
@@ -703,6 +771,7 @@ pub async fn export_project(app: AppHandle, req: ExportRequest) -> Result<String
     };
 
     let filter_complex = filter_parts.join(";");
+    let enc_args = detect_best_h264_encoder();
     args.extend([
         "-filter_complex".to_string(),
         filter_complex,
@@ -710,12 +779,9 @@ pub async fn export_project(app: AppHandle, req: ExportRequest) -> Result<String
         last_video_pad,
         "-map".to_string(),
         audio_map,
-        "-c:v".to_string(),
-        "libx264".to_string(),
-        "-preset".to_string(),
-        "veryfast".to_string(),
-        "-crf".to_string(),
-        "20".to_string(),
+    ]);
+    args.extend(enc_args.iter().cloned());
+    args.extend([
         "-c:a".to_string(),
         "aac".to_string(),
         "-b:a".to_string(),
@@ -732,12 +798,12 @@ pub async fn export_project(app: AppHandle, req: ExportRequest) -> Result<String
         "export-progress",
         ExportProgress {
             percent: 0.0,
-            status: "Iniciando renderização...".to_string(),
+            status: "Iniciando renderização acelerada...".to_string(),
         },
     );
 
     let ffmpeg = find_binary("ffmpeg");
-    let mut child = Command::new(ffmpeg)
+    let mut child = new_hidden_tokio_cmd(&ffmpeg)
         .args(&args)
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())

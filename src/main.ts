@@ -98,6 +98,7 @@ const visualPlayers = new Map<string, HTMLVideoElement | HTMLImageElement>();
 const thumbCache = new Map<string, string>();
 
 // --- DOM Refs ---
+const previewWrapper = document.getElementById("preview-wrapper") as HTMLDivElement;
 const previewStage = document.getElementById("preview-stage") as HTMLDivElement;
 const previewLayers = document.getElementById("preview-layers") as HTMLDivElement;
 const previewBgVideo = document.getElementById("preview-bg-video") as HTMLVideoElement;
@@ -113,6 +114,7 @@ const customAspectBox = document.getElementById("custom-aspect-box") as HTMLDivE
 const customWInput = document.getElementById("custom-w") as HTMLInputElement;
 const customHInput = document.getElementById("custom-h") as HTMLInputElement;
 
+const timelineContainer = document.getElementById("timeline-container") as HTMLDivElement;
 const timelineHeaders = document.getElementById("timeline-headers") as HTMLDivElement;
 const timelineScroll = document.getElementById("timeline-scroll") as HTMLDivElement;
 const timelineCanvas = document.getElementById("timeline-canvas") as HTMLDivElement;
@@ -147,6 +149,25 @@ const coverCanvas = document.getElementById("cover-canvas") as HTMLCanvasElement
 const modalCarousel = document.getElementById("modal-carousel") as HTMLDivElement;
 
 // --- Helpers ---
+function updatePlayButtonIcon(): void {
+  btnPlay.innerHTML = isPlaying
+    ? '<svg class="ico-play" viewBox="0 0 24 24"><rect x="6" y="4" width="4" height="16"/><rect x="14" y="4" width="4" height="16"/></svg>'
+    : '<svg class="ico-play" viewBox="0 0 24 24"><polygon points="6 4 20 12 6 20 6 4"/></svg>';
+}
+
+function updateMuteButtonIcon(): void {
+  btnMuteMaster.innerHTML = state.videoMuted
+    ? '<svg class="ico" viewBox="0 0 24 24"><polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"/><line x1="23" y1="9" x2="17" y2="15"/><line x1="17" y1="9" x2="23" y2="15"/></svg>'
+    : '<svg class="ico" viewBox="0 0 24 24"><polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"/><path d="M15.54 8.46a5 5 0 0 1 0 7.07"/><path d="M19.07 4.93a10 10 0 0 1 0 14.14"/></svg>';
+}
+
+function fitTimelineZoom(): void {
+  const totalSec = getTotalTimelineDuration();
+  const availW = Math.max(200, timelineScroll.clientWidth - 40);
+  pxPerSec = Math.max(2, Math.min(120, availW / totalSec));
+  renderTimeline();
+}
+
 function uid(): string {
   return Math.random().toString(36).slice(2, 10);
 }
@@ -387,7 +408,7 @@ async function loadDraft(path: string): Promise<void> {
       b.classList.toggle("active", b.dataset.fit === state.fitMode);
     });
     masterVolInput.value = String(state.videoVolume ?? 1);
-    btnMuteMaster.textContent = state.videoMuted ? "🔇" : "🔊";
+    updateMuteButtonIcon();
     chkBurnSubs.checked = state.burnSubtitles;
 
     renderAll();
@@ -514,6 +535,9 @@ async function importFiles(paths: string[]): Promise<void> {
     } catch (err) {
       alert(`Erro ao importar ${p}: ${String(err)}`);
     }
+  }
+  if (getTotalTimelineDuration() * pxPerSec > timelineScroll.clientWidth) {
+    fitTimelineZoom();
   }
   renderAll();
   syncMediaToPlayhead(true);
@@ -788,21 +812,38 @@ function updateSubtitleOverlay(): void {
   }
 }
 
+function getNumericAspectRatio(): number {
+  switch (state.aspectRatio) {
+    case "9:16":
+      return 9 / 16;
+    case "16:9":
+      return 16 / 9;
+    case "1:1":
+      return 1;
+    case "4:5":
+      return 4 / 5;
+    case "custom":
+      return Math.max(1, state.customAspectW) / Math.max(1, state.customAspectH);
+    default:
+      return 9 / 16;
+  }
+}
+
 function updatePreviewStageStyle(): void {
   previewStage.className = "preview-stage";
-  if (state.aspectRatio === "custom") {
-    previewStage.classList.add("ratio-custom");
-    const cw = Math.max(1, state.customAspectW);
-    const ch = Math.max(1, state.customAspectH);
-    previewStage.style.aspectRatio = `${cw} / ${ch}`;
-    previewStage.style.width = cw >= ch ? "90%" : "auto";
-    previewStage.style.height = cw >= ch ? "auto" : "100%";
-  } else {
-    previewStage.style.aspectRatio = "";
-    previewStage.style.width = "";
-    previewStage.style.height = "";
-    previewStage.classList.add(`ratio-${state.aspectRatio.replace(":", "-")}`);
+  const availW = Math.max(120, previewWrapper.clientWidth - 32);
+  const availH = Math.max(120, previewWrapper.clientHeight - 32);
+  const ratio = getNumericAspectRatio();
+
+  let stageW = availW;
+  let stageH = stageW / ratio;
+  if (stageH > availH) {
+    stageH = availH;
+    stageW = stageH * ratio;
   }
+  previewStage.style.width = `${Math.floor(stageW)}px`;
+  previewStage.style.height = `${Math.floor(stageH)}px`;
+  previewStage.style.aspectRatio = "";
 
   const active = findActiveVideoClipsAtTime(playheadTime);
   const bgClip = active.find((a) => a.clip.mediaType === "video")?.clip;
@@ -957,7 +998,7 @@ function syncMediaToPlayhead(forceSeek = false): void {
 function togglePlay(): void {
   if (state.videoClips.length === 0 && state.audioClips.length === 0) return;
   isPlaying = !isPlaying;
-  btnPlay.textContent = isPlaying ? "⏸" : "▶";
+  updatePlayButtonIcon();
 
   if (isPlaying) {
     const total = Math.max(
@@ -996,7 +1037,7 @@ function tickPlayback(now: number): void {
   if (playheadTime >= total) {
     playheadTime = total;
     isPlaying = false;
-    btnPlay.textContent = "▶";
+    updatePlayButtonIcon();
     for (const el of visualPlayers.values()) {
       if (el instanceof HTMLVideoElement) el.pause();
     }
@@ -1077,7 +1118,7 @@ function attachClipDrag(
       }
       if (!moved) return;
 
-      const laneShift = Math.round(dy / 60);
+      const laneShift = Math.round(dy / 46);
       let targetTrack = origTrack;
       if (kind === "video") {
         targetTrack = Math.max(0, origTrack - laneShift);
@@ -1118,13 +1159,59 @@ function attachClipDrag(
   });
 }
 
+function closeGapBetweenClips(
+  kind: "video" | "audio",
+  trackIndex: number,
+  rightClipStart: number,
+  targetStart: number
+): void {
+  const delta = rightClipStart - targetStart;
+  if (delta <= 0.01) return;
+  pushUndo();
+  const list = kind === "video" ? state.videoClips : state.audioClips;
+  for (const c of list) {
+    if (c.trackIndex === trackIndex && c.timelineStart >= rightClipStart - 0.01) {
+      c.timelineStart = Math.max(0, c.timelineStart - delta);
+    }
+  }
+  renderTimeline();
+  syncMediaToPlayhead(true);
+}
+
+function joinAllGaps(): void {
+  let changed = false;
+  const compactTrack = (list: { trackIndex: number; timelineStart: number; startTime: number; endTime: number; speed?: number }[]) => {
+    const tracks = Array.from(new Set(list.map((c) => c.trackIndex)));
+    for (const t of tracks) {
+      const clips = list.filter((c) => c.trackIndex === t).sort((a, b) => a.timelineStart - b.timelineStart);
+      let cursor = 0;
+      for (const c of clips) {
+        if (Math.abs(c.timelineStart - cursor) > 0.02) {
+          if (!changed) {
+            pushUndo();
+            changed = true;
+          }
+          c.timelineStart = cursor;
+        }
+        cursor += clipDur(c);
+      }
+    }
+  };
+  compactTrack(state.videoClips);
+  compactTrack(state.audioClips);
+  if (changed) {
+    renderTimeline();
+    syncMediaToPlayhead(true);
+  }
+}
+
 function renderTimeline(): void {
   const totalSec = getTotalTimelineDuration();
   const widthPx = Math.max(timelineScroll.clientWidth, (totalSec + 4) * pxPerSec);
   timelineCanvas.style.width = `${widthPx}px`;
 
   timeRuler.innerHTML = "";
-  const step = pxPerSec >= 60 ? 1 : pxPerSec >= 25 ? 2 : 5;
+  const step = pxPerSec >= 60 ? 1 : pxPerSec >= 25 ? 2 : pxPerSec >= 10 ? 5 : pxPerSec >= 4 ? 15 : 30;
   for (let s = 0; s <= totalSec + 4; s += step) {
     const tick = document.createElement("div");
     tick.className = "ruler-tick";
@@ -1154,14 +1241,43 @@ function renderTimeline(): void {
     header.className = "track-header";
     header.style.setProperty("--track-color", trackColor);
     const hasImage = state.videoClips.some((c) => c.trackIndex === tIdx && c.mediaType === "image");
-    header.textContent = `${hasImage ? "🖼" : "🎬"} Camada ${tIdx + 1}`;
+    header.innerHTML = hasImage
+      ? `<svg class="ico" viewBox="0 0 24 24"><rect x="3" y="3" width="18" height="18" rx="2"/><circle cx="8.5" cy="8.5" r="1.5"/><path d="m21 15-5-5L5 21"/></svg><span>Camada ${tIdx + 1}</span>`
+      : `<svg class="ico" viewBox="0 0 24 24"><rect x="2" y="4" width="20" height="16" rx="2"/><polygon points="10 9 16 12 10 15 10 9"/></svg><span>Camada ${tIdx + 1}</span>`;
     timelineHeaders.appendChild(header);
 
     const lane = document.createElement("div");
     lane.className = "track-lane";
 
-    for (const clip of state.videoClips.filter((c) => c.trackIndex === tIdx)) {
+    const trackClips = state.videoClips
+      .filter((c) => c.trackIndex === tIdx)
+      .sort((a, b) => a.timelineStart - b.timelineStart);
+
+    for (let idx = 0; idx < trackClips.length; idx++) {
+      const clip = trackClips[idx];
       const dur = clipDur(clip);
+
+      // Render 1-click Join button in any gap before this clip (between consecutive clips)
+      if (idx > 0) {
+        const prev = trackClips[idx - 1];
+        const prevEnd = prev.timelineStart + clipDur(prev);
+        const gap = clip.timelineStart - prevEnd;
+        if (gap > 0.08) {
+          const gapPx = gap * pxPerSec;
+          const joinBtn = document.createElement("button");
+          joinBtn.className = "gap-join-btn";
+          joinBtn.title = "Juntar os dois clipes";
+          joinBtn.style.left = `${prevEnd * pxPerSec + 2}px`;
+          joinBtn.style.width = `${Math.max(22, gapPx - 4)}px`;
+          joinBtn.textContent = gapPx >= 64 ? "Juntar" : "><";
+          joinBtn.onclick = (ev) => {
+            ev.stopPropagation();
+            closeGapBetweenClips("video", tIdx, clip.timelineStart, prevEnd);
+          };
+          lane.appendChild(joinBtn);
+        }
+      }
+
       const el = document.createElement("div");
       el.className = "clip";
       el.style.setProperty("--track-color", trackColor);
@@ -1170,18 +1286,23 @@ function renderTimeline(): void {
         el.classList.add("selected");
       }
       el.style.left = `${clip.timelineStart * pxPerSec}px`;
-      el.style.width = `${Math.max(48, dur * pxPerSec)}px`;
+      el.style.width = `${Math.max(36, dur * pxPerSec)}px`;
 
       const thumbHtml = clip.thumbUrl
         ? `<img class="clip-thumb" src="${clip.thumbUrl}" alt="" />`
         : "";
-      const spdTag = clip.speed !== 1 ? ` • ${clip.speed}x` : "";
+      const tags: string[] = [`${dur.toFixed(1)}s`];
+      if (clip.speed !== 1) tags.push(`${clip.speed}x`);
+      if (clip.muted && clip.mediaType === "video") tags.push("Mudo");
+      if (clip.bgRemoveEnabled) tags.push("Chroma");
+      if (clip.flipH || clip.flipV) tags.push("Esp.");
+
       el.innerHTML = `
         <div class="clip-accent-bar"></div>
         ${thumbHtml}
         <div class="clip-info">
-          <span class="clip-title">${clip.mediaType === "image" ? "🖼 " : ""}${clip.name}</span>
-          <span class="clip-meta">${dur.toFixed(1)}s${spdTag}${clip.bgRemoveEnabled ? " 🪄" : ""}${clip.flipH || clip.flipV ? " ⇄" : ""}</span>
+          <span class="clip-title">${clip.name}</span>
+          <span class="clip-meta">${tags.join(" • ")}</span>
         </div>
       `;
 
@@ -1205,14 +1326,40 @@ function renderTimeline(): void {
     const header = document.createElement("div");
     header.className = "track-header";
     header.style.setProperty("--track-color", trackColor);
-    header.textContent = `🎵 Áudio ${tIdx + 1}`;
+    header.innerHTML = `<svg class="ico" viewBox="0 0 24 24"><path d="M9 18V5l12-2v13"/><circle cx="6" cy="18" r="3"/><circle cx="18" cy="16" r="3"/></svg><span>Áudio ${tIdx + 1}</span>`;
     timelineHeaders.appendChild(header);
 
     const lane = document.createElement("div");
     lane.className = "track-lane";
 
-    for (const aclip of state.audioClips.filter((c) => c.trackIndex === tIdx)) {
+    const trackAudios = state.audioClips
+      .filter((c) => c.trackIndex === tIdx)
+      .sort((a, b) => a.timelineStart - b.timelineStart);
+
+    for (let idx = 0; idx < trackAudios.length; idx++) {
+      const aclip = trackAudios[idx];
       const dur = clipDur(aclip);
+
+      if (idx > 0) {
+        const prev = trackAudios[idx - 1];
+        const prevEnd = prev.timelineStart + clipDur(prev);
+        const gap = aclip.timelineStart - prevEnd;
+        if (gap > 0.08) {
+          const gapPx = gap * pxPerSec;
+          const joinBtn = document.createElement("button");
+          joinBtn.className = "gap-join-btn";
+          joinBtn.title = "Juntar clipes de áudio";
+          joinBtn.style.left = `${prevEnd * pxPerSec + 2}px`;
+          joinBtn.style.width = `${Math.max(22, gapPx - 4)}px`;
+          joinBtn.textContent = gapPx >= 64 ? "Juntar" : "><";
+          joinBtn.onclick = (ev) => {
+            ev.stopPropagation();
+            closeGapBetweenClips("audio", tIdx, aclip.timelineStart, prevEnd);
+          };
+          lane.appendChild(joinBtn);
+        }
+      }
+
       const el = document.createElement("div");
       el.className = "clip";
       el.style.setProperty("--track-color", trackColor);
@@ -1221,12 +1368,12 @@ function renderTimeline(): void {
         el.classList.add("selected");
       }
       el.style.left = `${aclip.timelineStart * pxPerSec}px`;
-      el.style.width = `${Math.max(40, dur * pxPerSec)}px`;
+      el.style.width = `${Math.max(36, dur * pxPerSec)}px`;
       el.innerHTML = `
         <div class="clip-accent-bar"></div>
         <div class="clip-info">
-          <span class="clip-title">🎵 ${aclip.name}</span>
-          <span class="clip-meta">${dur.toFixed(1)}s${aclip.muted ? " 🔇" : ""}</span>
+          <span class="clip-title">${aclip.name}</span>
+          <span class="clip-meta">${dur.toFixed(1)}s${aclip.muted ? " • Mudo" : ""}</span>
         </div>
       `;
       attachClipDrag(el, "audio", aclip, () => {
@@ -1334,8 +1481,8 @@ function renderInspector(): void {
         <input id="ins-cy" type="range" min="-1.5" max="1.5" step="0.05" value="${clip.cropY}" />
       </div>
       <div class="inspector-actions">
-        <button id="ins-fliph" class="btn btn-secondary btn-toggle ${clip.flipH ? "active" : ""}">⇄ Espelhar H</button>
-        <button id="ins-flipv" class="btn btn-secondary btn-toggle ${clip.flipV ? "active" : ""}">⇅ Espelhar V</button>
+        <button id="ins-fliph" class="btn btn-secondary btn-toggle ${clip.flipH ? "active" : ""}">Espelhar H</button>
+        <button id="ins-flipv" class="btn btn-secondary btn-toggle ${clip.flipV ? "active" : ""}">Espelhar V</button>
       </div>
     `;
 
@@ -1897,6 +2044,7 @@ function initEvents(): void {
   document.getElementById("btn-split")!.onclick = splitAtPlayhead;
   document.getElementById("btn-trim-start")!.onclick = trimStartAtPlayhead;
   document.getElementById("btn-trim-end")!.onclick = trimEndAtPlayhead;
+  document.getElementById("btn-join-all")!.onclick = joinAllGaps;
   document.getElementById("btn-delete")!.onclick = deleteSelectedClip;
   document.getElementById("btn-undo")!.onclick = undo;
   document.getElementById("btn-redo")!.onclick = redo;
@@ -2079,7 +2227,7 @@ function initEvents(): void {
 
   btnMuteMaster.onclick = () => {
     state.videoMuted = !state.videoMuted;
-    btnMuteMaster.textContent = state.videoMuted ? "🔇" : "🔊";
+    updateMuteButtonIcon();
     syncMediaToPlayhead(false);
   };
   masterVolInput.oninput = () => {
@@ -2088,13 +2236,54 @@ function initEvents(): void {
   };
 
   document.getElementById("btn-zoom-in")!.onclick = () => {
-    pxPerSec = Math.min(140, pxPerSec + 15);
+    pxPerSec = Math.min(160, pxPerSec * 1.3);
     renderTimeline();
   };
   document.getElementById("btn-zoom-out")!.onclick = () => {
-    pxPerSec = Math.max(15, pxPerSec - 15);
+    pxPerSec = Math.max(2, pxPerSec / 1.3);
     renderTimeline();
   };
+  document.getElementById("btn-zoom-fit")!.onclick = fitTimelineZoom;
+
+  // Timeline mouse-wheel scroll / zoom & middle-mouse pan
+  timelineScroll.addEventListener(
+    "wheel",
+    (e) => {
+      e.preventDefault();
+      if (e.ctrlKey) {
+        const factor = e.deltaY < 0 ? 1.2 : 1 / 1.2;
+        pxPerSec = Math.max(2, Math.min(160, pxPerSec * factor));
+        renderTimeline();
+      } else {
+        timelineScroll.scrollLeft += e.deltaY * 1.15 + e.deltaX;
+      }
+    },
+    { passive: false }
+  );
+
+  timelineContainer.addEventListener("mousedown", (e) => {
+    if (e.button !== 1) return; // Middle mouse button (wheel click)
+    e.preventDefault();
+    timelineScroll.classList.add("panning");
+    const startX = e.clientX;
+    const startY = e.clientY;
+    const origLeft = timelineScroll.scrollLeft;
+    const origTop = timelineContainer.scrollTop;
+
+    const onMove = (ev: MouseEvent) => {
+      timelineScroll.scrollLeft = origLeft - (ev.clientX - startX);
+      timelineContainer.scrollTop = origTop - (ev.clientY - startY);
+    };
+    const onUp = () => {
+      timelineScroll.classList.remove("panning");
+      window.removeEventListener("mousemove", onMove);
+      window.removeEventListener("mouseup", onUp);
+    };
+    window.addEventListener("mousemove", onMove);
+    window.addEventListener("mouseup", onUp);
+  });
+
+  new ResizeObserver(() => updatePreviewStageStyle()).observe(previewWrapper);
 
   // Aspect & Fit Selectors
   document.querySelectorAll<HTMLButtonElement>("#aspect-selector button").forEach((btn) => {
